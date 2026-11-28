@@ -24,7 +24,7 @@ end
 
 local S = {
 	Running = true,
-	Aura = false, AuraRange = 15, AuraInterval = 420, AuraMode = "近い順",
+	Aura = false, AuraRange = 18, AuraInterval = 420, AuraMode = "近い順", Finisher = true,
 	FaceTarget = true, AutoCrit = true,
 	Hitbox = false, HitboxSize = 5,
 	Aim = false, AimFov = 150, AimSmooth = 18, AimPart = "頭", AimPred = 8, FovCircle = true,
@@ -45,14 +45,14 @@ local S = {
 	Target = nil,
 	WallCheck = true, Rage = false, Chain = false, Strafe = false, Bots = false,
 	CritHop = true,
-	MaceAura = false, MaceMinFall = 18,
+	MaceAura = false, MaceMinFall = 18, MaceBoost = true,
 	CrystalAura = false, CrystalRange = 18,
 	WindOpener = false,
 	AutoRocket = false,
 	NoSlow = false,
 	CamFovOn = false, CamFov = 90, CamDistOn = false, CamDist = 24,
 	BountyFirst = false,
-	AtkMode = "両方", Chase = true, ChaseRange = 45,
+	AtkMode = "両方", Chase = true, ChaseRange = 60,
 	OptLevel = "中", FpsCap = "無制限",
 	ReachMode = "ヒットボックス", FastHit = false, CamFace = true,
 }
@@ -270,15 +270,21 @@ end
 
 local function scoreTarget(mode, cam, hum, hrp, d, myPos)
 	if not losClear(myPos, hrp.Position) then return math.huge end
+	local score
 	if mode == "体力低い順" then
-		return hum.Health + d * 0.01
+		score = hum.Health + d * 0.01
 	elseif mode == "画面中央" and cam then
 		local sp, on = cam:WorldToViewportPoint(hrp.Position)
 		if not on then return math.huge end
 		local cx, cy = cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2
-		return (Vector2.new(sp.X, sp.Y) - Vector2.new(cx, cy)).Magnitude
+		score = (Vector2.new(sp.X, sp.Y) - Vector2.new(cx, cy)).Magnitude
+	else
+		score = d
 	end
-	return d
+	if S.Finisher and hum.Health / math.max(1, hum.MaxHealth) <= 0.3 then
+		score = score * 0.3
+	end
+	return score
 end
 
 local function targetParts(t)
@@ -361,6 +367,7 @@ local lastAttack = 0
 local auraWaitStart = 0
 local lastChase = 0
 local swingTgt, swingHp, swingCount, swingCheck = nil, 0, 0, 0
+local waitTarget = nil
 local sizeStore = {}
 local function sizeApply(hrp, size, owner)
 	local e = sizeStore[hrp]
@@ -469,12 +476,16 @@ local function auraStep(now)
 	if (now - lastAttack) * 1000 < interval then return end
 	if S.AutoCrit then
 		local vy = myHrp.AssemblyLinearVelocity.Y
-		if vy >= -4 then
+		if vy >= -2 then
 			if S.CritHop and hum.FloorMaterial ~= Enum.Material.Air then
 				pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
 			end
-			if auraWaitStart == 0 then auraWaitStart = now end
-			if (now - auraWaitStart) * 1000 < interval * 2.5 then return end
+			if waitTarget ~= target then
+				waitTarget = target
+				auraWaitStart = now
+			elseif (now - auraWaitStart) * 1000 < interval * 2.5 then
+				return
+			end
 		end
 	end
 	if target ~= swingTgt then
@@ -486,7 +497,7 @@ local function auraStep(now)
 		task.wait(0.05)
 	end
 	if S.ReachMode == "ヒットボックス" then
-		reachApply(tHrp, math.clamp(dist + 4, 6, 20))
+		reachApply(tHrp, math.clamp(dist + 6, 8, 24))
 	else
 		reachRestore()
 	end
@@ -551,10 +562,17 @@ local function maceStep(now)
 	if (now - lastMace) < 0.3 then return end
 	local char, hum, myHrp = myChar()
 	if not char or not hum or not myHrp then return end
-	local tool = toolOf(char)
-	if not tool or not string.find(string.lower(tool.Name), "mace", 1, true) then return end
+	local tool = nil
+	for _, t in ipairs(char:GetChildren()) do
+		if t:IsA("Tool") and string.find(string.lower(t.Name), "mace", 1, true) then tool = t break end
+	end
+	if not tool then return end
 	local vy = myHrp.AssemblyLinearVelocity.Y
 	if vy > -S.MaceMinFall then return end
+	if S.MaceBoost then
+		local v = myHrp.AssemblyLinearVelocity
+		myHrp.AssemblyLinearVelocity = Vector3.new(v.X, math.min(v.Y, -40), v.Z)
+	end
 	local target = pickTarget(30, "近い順")
 	if not target then return end
 	local _, tHrp = targetParts(target)
@@ -1063,10 +1081,11 @@ FEAT[#FEAT + 1] = TabCombat:Toggle("キルオーラ", { Flag = "kp_aura", Defaul
 TabCombat:Dropdown("リーチ延長", { Flag = "kp_reach", Options = { "ヒットボックス", "テレポート", "なし" }, Default = "ヒットボックス", Desc = "遠くの敵の当たり判定を広げる／背後に回って殴る", Callback = function(v) S.ReachMode = v if v ~= "ヒットボックス" then reachRestore() end end })
 TabCombat:Toggle("高速殴り", { Flag = "kp_fasthit", Default = false, Desc = "45ms間隔＋追い打ち。クールダウン制のゲームでは1発が軽くなる場合あり", Callback = function(v) S.FastHit = v end })
 TabCombat:Toggle("攻撃時にカメラも向ける", { Flag = "kp_camface", Default = true, Desc = "クリック判定はカメラ向きで決まるゲーム用", Callback = function(v) S.CamFace = v end })
+TabCombat:Toggle("とどめ優先", { Flag = "kp_finisher", Default = true, Desc = "体力3割以下の敵を距離より優先して倒し切る", Callback = function(v) S.Finisher = v end })
 TabCombat:Dropdown("攻撃方式", { Flag = "kp_atkmode", Options = { "両方", "Activateのみ", "クリックのみ" }, Default = "両方", Desc = "武器の仕様に合わせて両経路で殴る", Callback = function(v) S.AtkMode = v end })
 TabCombat:Toggle("対象を追跡", { Flag = "kp_chase", Default = true, Desc = "届かない敵には自動で近づく", Callback = function(v) S.Chase = v end })
-TabCombat:Slider("追跡の範囲", { Flag = "kp_chase_range", Min = 15, Max = 120, Default = 45, Suffix = " studs", Callback = function(v) S.ChaseRange = v end })
-TabCombat:Slider("オーラ範囲", { Flag = "kp_aura_range", Min = 8, Max = 60, Default = 15, Suffix = " studs", Callback = function(v) S.AuraRange = v end })
+TabCombat:Slider("追跡の範囲", { Flag = "kp_chase_range", Min = 15, Max = 120, Default = 60, Suffix = " studs", Callback = function(v) S.ChaseRange = v end })
+TabCombat:Slider("オーラ範囲", { Flag = "kp_aura_range", Min = 8, Max = 60, Default = 18, Suffix = " studs", Callback = function(v) S.AuraRange = v end })
 TabCombat:Slider("攻撃間隔", { Flag = "kp_aura_int", Min = 30, Max = 1000, Default = 420, Suffix = " ms", Desc = "1.21の攻撃クールダウン意識", Callback = function(v) S.AuraInterval = v end })
 TabCombat:Dropdown("対象の選び方", { Flag = "kp_aura_mode", Options = { "近い順", "体力低い順", "画面中央" }, Default = "近い順", Callback = function(v) S.AuraMode = v end })
 TabCombat:Toggle("攻撃時に相手を向く", { Flag = "kp_face", Default = true, Callback = function(v) S.FaceTarget = v end })
@@ -1106,6 +1125,7 @@ FEAT[#FEAT + 1] = TabAim:Toggle("三人称の距離を変更", { Flag = "kp_camd
 TabAim:Slider("三人称の距離", { Flag = "kp_camdist", Min = 8, Max = 80, Default = 24, Callback = function(v) S.CamDist = v end })
 
 local TabSpecial = Window:Tab("特殊")
+FEAT[#FEAT + 1] = TabSpecial:Toggle("メイス落下加速", { Flag = "kp_macebook", Default = true, Desc = "落下攻撃の直前に落下速度を上げてメイスの火力を伸ばす", Callback = function(v) S.MaceBoost = v end })
 FEAT[#FEAT + 1] = TabSpecial:Toggle("メイスオーラ", { Flag = "kp_mace", Default = false, Desc = "メイス持ちで敵の真上から落下攻撃した瞬間に殴る", Callback = function(v) S.MaceAura = v end })
 TabSpecial:Slider("メイスの最低落下速度", { Flag = "kp_mace_fall", Min = 5, Max = 60, Default = 18, Callback = function(v) S.MaceMinFall = v end })
 FEAT[#FEAT + 1] = TabSpecial:Toggle("クリスタルオーラ", { Flag = "kp_crystal", Default = false, Desc = "敵の近くのエンドクリスタルを殴って起爆", Callback = function(v) S.CrystalAura = v end })
