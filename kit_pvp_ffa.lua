@@ -283,7 +283,7 @@ end
 
 local function targetParts(t)
 	if not t then return nil, nil end
-	if typeof(t) == "Instance" and t:IsA("Player") then
+	if type(t) == "table" and t.IsA and t:IsA("Player") then
 		return alive(t)
 	end
 	if typeof(t) == "Instance" and t:IsA("Model") then
@@ -361,27 +361,64 @@ local lastAttack = 0
 local auraWaitStart = 0
 local lastChase = 0
 local swingTgt, swingHp, swingCount, swingCheck = nil, 0, 0, 0
-local reachOrig = nil
-local function reachRestore()
-	if reachOrig and reachOrig.Hrp and reachOrig.Hrp.Parent then
-		reachOrig.Hrp.Size = reachOrig.Size
-		reachOrig.Hrp.Transparency = reachOrig.Trans
-		reachOrig.Hrp.CanCollide = reachOrig.Collide
+local sizeStore = {}
+local function sizeApply(hrp, size, owner)
+	local e = sizeStore[hrp]
+	if not e then
+		e = { Size = hrp.Size, Trans = hrp.Transparency, Collide = hrp.CanCollide, Owners = {} }
+		sizeStore[hrp] = e
 	end
-	reachOrig = nil
+	e.Owners[owner] = size
+	local best = 0
+	for _, v in pairs(e.Owners) do if v > best then best = v end end
+	hrp.Size = Vector3.new(best, best, best)
+	hrp.Transparency = 0.75
+	hrp.CanCollide = false
+end
+
+local function sizeRelease(hrp, owner)
+	local e = hrp and sizeStore[hrp]
+	if not e then return end
+	e.Owners[owner] = nil
+	local best = nil
+	for _, v in pairs(e.Owners) do if not best or v > best then best = v end end
+	if best then
+		hrp.Size = Vector3.new(best, best, best)
+	elseif hrp.Parent then
+		hrp.Size = e.Size
+		hrp.Transparency = e.Trans
+		hrp.CanCollide = e.Collide
+		sizeStore[hrp] = nil
+	else
+		sizeStore[hrp] = nil
+	end
+end
+
+local function sizeRestoreAll()
+	for hrp, e in pairs(sizeStore) do
+		if hrp.Parent then
+			hrp.Size = e.Size
+			hrp.Transparency = e.Trans
+			hrp.CanCollide = e.Collide
+		end
+	end
+	sizeStore = {}
+end
+
+local reachHrp = nil
+local function reachRestore()
+	if reachHrp then
+		sizeRelease(reachHrp, "reach")
+		reachHrp = nil
+	end
 end
 
 local function reachApply(hrp, size)
-	if reachOrig and reachOrig.Hrp ~= hrp then reachRestore() end
-	if not reachOrig then
-		reachOrig = { Hrp = hrp, Size = hrp.Size, Trans = hrp.Transparency, Collide = hrp.CanCollide }
-	end
-	hrp.Size = Vector3.new(size, size, size)
-	hrp.Transparency = 0.8
-	hrp.CanCollide = false
+	if reachHrp and reachHrp ~= hrp then reachRestore() end
+	reachHrp = hrp
+	sizeApply(hrp, size, "reach")
 end
-local lastChainTarget = nil
-local lastWind, windTarget = 0, nil
+
 local function auraStep(now)
 	if not S.Aura then return end
 	local char, hum, myHrp = myChar()
@@ -450,7 +487,7 @@ local function auraStep(now)
 	end
 	if S.ReachMode == "ヒットボックス" then
 		reachApply(tHrp, math.clamp(dist + 4, 6, 20))
-	elseif reachOrig then
+	else
 		reachRestore()
 	end
 	local tpBack = nil
@@ -613,43 +650,22 @@ local function autoStep(now)
 	end
 end
 
-local hbOrig = {}
 local function hitboxStep()
 	for _, p in ipairs(Players:GetPlayers()) do
 		if p ~= LP and p.Character then
 			local hrp = p.Character:FindFirstChild("HumanoidRootPart")
 			if hrp then
-				if S.Hitbox then
-					if not hbOrig[p] or hbOrig[p].Part ~= hrp then
-						hbOrig[p] = { Part = hrp, Size = hrp.Size, Trans = hrp.Transparency, Collide = hrp.CanCollide }
-					end
-					local sz = S.HitboxSize
-					hrp.Size = Vector3.new(sz, sz, sz)
-					hrp.Transparency = 0.75
-					hrp.CanCollide = false
-				elseif hbOrig[p] then
-					hrp.Size = hbOrig[p].Size
-					hrp.Transparency = hbOrig[p].Trans
-					hrp.CanCollide = hbOrig[p].Collide
-					hbOrig[p] = nil
-				end
+				if S.Hitbox then sizeApply(hrp, S.HitboxSize, "hb")
+				else sizeRelease(hrp, "hb") end
 			end
 		end
 	end
 end
 
 local function clearHitbox()
-	for p, o in pairs(hbOrig) do
-		if p.Character then
-			local hrp = p.Character:FindFirstChild("HumanoidRootPart")
-			if hrp then
-				hrp.Size = o.Size
-				hrp.Transparency = o.Trans
-				hrp.CanCollide = o.Collide
-			end
-		end
-	end
-	hbOrig = {}
+	local keys = {}
+	for hrp, e in pairs(sizeStore) do if e.Owners.hb then keys[#keys + 1] = hrp end end
+	for _, hrp in ipairs(keys) do sizeRelease(hrp, "hb") end
 end
 
 local hasDrawing = (type(Drawing) == "table" or type(Drawing) == "userdata") and type(Drawing.new) == "function"
@@ -1181,7 +1197,10 @@ end)
 
 conn(Players.PlayerRemoving, function(p)
 	espRemove(p)
-	hbOrig[p] = nil
+	if p.Character then
+		local hrp = p.Character:FindFirstChild("HumanoidRootPart")
+		if hrp then sizeRelease(hrp, "hb") sizeRelease(hrp, "reach") end
+	end
 	if S.Target == p then S.Target = nil end
 end)
 
@@ -1190,7 +1209,6 @@ conn(LP.CharacterAdded, function()
 	if not S.Running then return end
 	if S.AutoKit then clickKit(S.KitName) end
 	if S.Fly then flySet(true) end
-	if S.Hitbox then hbOrig = {} end
 end)
 
 local acc = 0
@@ -1198,7 +1216,7 @@ conn(RunService.Heartbeat, function(dt)
 	if not S.Running then return end
 	local now = os.clock()
 	pcall(auraStep, now)
-	if not S.Aura and reachOrig then reachRestore() end
+	if not S.Aura then reachRestore() end
 	pcall(autoStep, now)
 	pcall(moveStep, now)
 	pcall(bridgeStep, now)
@@ -1227,7 +1245,7 @@ function S.Unload()
 	reachRestore()
 	if flyVel then pcall(function() flyVel:Destroy() end) flyVel = nil end
 	if flyGyro then pcall(function() flyGyro:Destroy() end) flyGyro = nil end
-	clearHitbox()
+	sizeRestoreAll()
 	optSet(false)
 	for p in pairs(espPool) do espRemove(p) end
 	if fovCircle then pcall(function() fovCircle:Remove() end) fovCircle = nil end
