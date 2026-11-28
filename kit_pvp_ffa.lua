@@ -54,6 +54,7 @@ local S = {
 	BountyFirst = false,
 	AtkMode = "両方", Chase = true, ChaseRange = 45,
 	OptLevel = "中", FpsCap = "無制限",
+	ReachMode = "ヒットボックス", FastHit = false, CamFace = true,
 }
 genv.__KITPVP = S
 
@@ -164,14 +165,63 @@ local function clickInput()
 	return ok
 end
 
+local atkBtn, atkBtnAt = nil, 0
+local function findAtkBtn()
+	local now = os.clock()
+	if now - atkBtnAt < 2 then return atkBtn end
+	atkBtnAt = now
+	atkBtn = nil
+	local pg = LP:FindFirstChildOfClass("PlayerGui")
+	if not pg then return nil end
+	for _, v in ipairs(pg:GetDescendants()) do
+		if v:IsA("GuiButton") and v.Visible and v.AbsoluteSize.X >= 30 then
+			local label = string.lower(v.Name)
+			for _, c in ipairs(v:GetDescendants()) do
+				if c:IsA("TextLabel") or c:IsA("TextButton") then
+					label = label .. " " .. string.lower(c.Text)
+				end
+			end
+			if string.find(label, "attack", 1, true) or string.find(label, "swing", 1, true) or string.find(label, "攻撃", 1, true) then
+				atkBtn = v
+				return v
+			end
+		end
+	end
+	return nil
+end
+
+local function clickAtkBtn()
+	local b = findAtkBtn()
+	if not b then return false end
+	if type(firesignal) == "function" then
+		pcall(function() firesignal(b.MouseButton1Click) end)
+		return true
+	end
+	local ok = pcall(function()
+		local vim = game:GetService("VirtualInputManager")
+		local cx = b.AbsolutePosition.X + b.AbsoluteSize.X / 2
+		local cy = b.AbsolutePosition.Y + b.AbsoluteSize.Y / 2
+		vim:SendMouseButtonEvent(cx, cy, 0, true, game, 0)
+		vim:SendMouseButtonEvent(cx, cy, 0, false, game, 0)
+	end)
+	return ok
+end
+
 local function swingTool(tool)
-	if not tool then return false end
 	local mode = S.AtkMode
-	if mode ~= "クリックのみ" then
+	if tool and mode ~= "クリックのみ" then
 		pcall(function() tool:Activate() end)
 	end
 	if mode ~= "Activateのみ" then
 		clickInput()
+		clickAtkBtn()
+	end
+	if S.FastHit then
+		task.spawn(function()
+			task.wait(0.02)
+			if tool and mode ~= "クリックのみ" then pcall(function() tool:Activate() end) end
+			if mode ~= "Activateのみ" then clickInput() end
+		end)
 	end
 	return true
 end
@@ -310,6 +360,26 @@ end
 local lastAttack = 0
 local auraWaitStart = 0
 local lastChase = 0
+local swingTgt, swingHp, swingCount, swingCheck = nil, 0, 0, 0
+local reachOrig = nil
+local function reachRestore()
+	if reachOrig and reachOrig.Hrp and reachOrig.Hrp.Parent then
+		reachOrig.Hrp.Size = reachOrig.Size
+		reachOrig.Hrp.Transparency = reachOrig.Trans
+		reachOrig.Hrp.CanCollide = reachOrig.Collide
+	end
+	reachOrig = nil
+end
+
+local function reachApply(hrp, size)
+	if reachOrig and reachOrig.Hrp ~= hrp then reachRestore() end
+	if not reachOrig then
+		reachOrig = { Hrp = hrp, Size = hrp.Size, Trans = hrp.Transparency, Collide = hrp.CanCollide }
+	end
+	hrp.Size = Vector3.new(size, size, size)
+	hrp.Transparency = 0.8
+	hrp.CanCollide = false
+end
 local lastChainTarget = nil
 local lastWind, windTarget = 0, nil
 local function auraStep(now)
@@ -356,7 +426,9 @@ local function auraStep(now)
 		local look = Vector3.new(tHrp.Position.X, myHrp.Position.Y, tHrp.Position.Z)
 		myHrp.CFrame = CFrame.lookAt(myHrp.Position, look)
 	end
-	local interval = S.Rage and math.max(80, S.AuraInterval * 0.45) or S.AuraInterval
+	local interval = S.AuraInterval
+	if S.Rage then interval = math.max(80, interval * 0.45) end
+	if S.FastHit then interval = 45 end
 	if (now - lastAttack) * 1000 < interval then return end
 	if S.AutoCrit then
 		local vy = myHrp.AssemblyLinearVelocity.Y
@@ -368,17 +440,54 @@ local function auraStep(now)
 			if (now - auraWaitStart) * 1000 < interval * 2.5 then return end
 		end
 	end
+	if target ~= swingTgt then
+		swingTgt, swingHp, swingCount, swingCheck = target, tHum.Health, 0, now
+	end
 	local tool = weaponOf(char) or findBackpackTool(WEAPON_KEYS)
-	if not tool then return end
-	if tool.Parent ~= char then
+	if tool and tool.Parent ~= char then
 		pcall(function() hum:EquipTool(tool) end)
 		task.wait(0.05)
 	end
-	if tool.Parent == char then
-		swingTool(tool)
-		lastAttack = now
-		auraWaitStart = 0
-		lastChainTarget = target
+	if S.ReachMode == "ヒットボックス" then
+		reachApply(tHrp, math.clamp(dist + 4, 6, 20))
+	elseif reachOrig then
+		reachRestore()
+	end
+	local tpBack = nil
+	if S.ReachMode == "テレポート" and dist > 10 then
+		local back = tHrp.CFrame.LookVector
+		local dest = tHrp.Position - Vector3.new(back.X, 0, back.Z) * 5
+		tpBack = myHrp.Position
+		myHrp.CFrame = CFrame.lookAt(Vector3.new(dest.X, tHrp.Position.Y + 1, dest.Z), tHrp.Position)
+	end
+	if S.CamFace then
+		local cam = Workspace.CurrentCamera
+		if cam then cam.CFrame = CFrame.lookAt(cam.CFrame.Position, tHrp.Position + Vector3.new(0, 1, 0)) end
+	end
+	swingTool(tool)
+	lastAttack = now
+	auraWaitStart = 0
+	lastChainTarget = target
+	swingCount = swingCount + 1
+	if tpBack then
+		local retPos = tpBack
+		task.spawn(function()
+			task.wait(0.07)
+			local _, _, hrp2 = myChar()
+			if hrp2 and (hrp2.Position - tHrp.Position).Magnitude < 9 then
+				hrp2.CFrame = CFrame.new(retPos)
+			end
+		end)
+	end
+	if now - swingCheck > 2.5 then
+		if tHum.Health >= swingHp and swingCount >= 4 then
+			local modes = { "両方", "クリックのみ", "Activateのみ" }
+			local idx = 1
+			for i, m in ipairs(modes) do if m == S.AtkMode then idx = i end end
+			S.AtkMode = modes[(idx % #modes) + 1]
+			pcall(function() OSAGE:Notify("当たってないので攻撃方式を「" .. S.AtkMode .. "」に切替") end)
+		end
+		swingHp, swingCount, swingCheck = tHum.Health, 0, now
 	end
 end
 
@@ -439,7 +548,6 @@ local function crystalStep(now)
 		end
 	end
 	local tool = weaponOf(char) or toolOf(char)
-	if not tool then return end
 	for _, c in ipairs(crystalCache) do
 		local cPos = nil
 		pcall(function()
@@ -936,11 +1044,14 @@ local Window = OSAGE:CreateWindow({ Title = "Kit PVP FFA", Subtitle = "OSAGE UI"
 
 local TabCombat = Window:Tab("戦闘")
 FEAT[#FEAT + 1] = TabCombat:Toggle("キルオーラ", { Flag = "kp_aura", Default = false, Callback = function(v) S.Aura = v end })
+TabCombat:Dropdown("リーチ延長", { Flag = "kp_reach", Options = { "ヒットボックス", "テレポート", "なし" }, Default = "ヒットボックス", Desc = "遠くの敵の当たり判定を広げる／背後に回って殴る", Callback = function(v) S.ReachMode = v if v ~= "ヒットボックス" then reachRestore() end end })
+TabCombat:Toggle("高速殴り", { Flag = "kp_fasthit", Default = false, Desc = "45ms間隔＋追い打ち。クールダウン制のゲームでは1発が軽くなる場合あり", Callback = function(v) S.FastHit = v end })
+TabCombat:Toggle("攻撃時にカメラも向ける", { Flag = "kp_camface", Default = true, Desc = "クリック判定はカメラ向きで決まるゲーム用", Callback = function(v) S.CamFace = v end })
 TabCombat:Dropdown("攻撃方式", { Flag = "kp_atkmode", Options = { "両方", "Activateのみ", "クリックのみ" }, Default = "両方", Desc = "武器の仕様に合わせて両経路で殴る", Callback = function(v) S.AtkMode = v end })
 TabCombat:Toggle("対象を追跡", { Flag = "kp_chase", Default = true, Desc = "届かない敵には自動で近づく", Callback = function(v) S.Chase = v end })
 TabCombat:Slider("追跡の範囲", { Flag = "kp_chase_range", Min = 15, Max = 120, Default = 45, Suffix = " studs", Callback = function(v) S.ChaseRange = v end })
-TabCombat:Slider("オーラ範囲", { Flag = "kp_aura_range", Min = 8, Max = 25, Default = 15, Suffix = " studs", Callback = function(v) S.AuraRange = v end })
-TabCombat:Slider("攻撃間隔", { Flag = "kp_aura_int", Min = 100, Max = 1000, Default = 420, Suffix = " ms", Desc = "1.21の攻撃クールダウン意識", Callback = function(v) S.AuraInterval = v end })
+TabCombat:Slider("オーラ範囲", { Flag = "kp_aura_range", Min = 8, Max = 60, Default = 15, Suffix = " studs", Callback = function(v) S.AuraRange = v end })
+TabCombat:Slider("攻撃間隔", { Flag = "kp_aura_int", Min = 30, Max = 1000, Default = 420, Suffix = " ms", Desc = "1.21の攻撃クールダウン意識", Callback = function(v) S.AuraInterval = v end })
 TabCombat:Dropdown("対象の選び方", { Flag = "kp_aura_mode", Options = { "近い順", "体力低い順", "画面中央" }, Default = "近い順", Callback = function(v) S.AuraMode = v end })
 TabCombat:Toggle("攻撃時に相手を向く", { Flag = "kp_face", Default = true, Callback = function(v) S.FaceTarget = v end })
 TabCombat:Toggle("自動クリティカル", { Flag = "kp_crit", Default = true, Desc = "落下中の攻撃を優先、詰まったら通常攻撃", Callback = function(v) S.AutoCrit = v end })
@@ -1087,6 +1198,7 @@ conn(RunService.Heartbeat, function(dt)
 	if not S.Running then return end
 	local now = os.clock()
 	pcall(auraStep, now)
+	if not S.Aura and reachOrig then reachRestore() end
 	pcall(autoStep, now)
 	pcall(moveStep, now)
 	pcall(bridgeStep, now)
@@ -1112,6 +1224,7 @@ function S.Unload()
 	S.Running = false
 	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
 	flySet(false)
+	reachRestore()
 	if flyVel then pcall(function() flyVel:Destroy() end) flyVel = nil end
 	if flyGyro then pcall(function() flyGyro:Destroy() end) flyGyro = nil end
 	clearHitbox()
