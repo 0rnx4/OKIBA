@@ -1,0 +1,973 @@
+local PLACE_ID = 75260404327641
+if game.PlaceId ~= PLACE_ID then
+	local lp0 = game:GetService("Players").LocalPlayer
+	if lp0 then lp0:Kick("Kit PVP FFA専用") end
+	return
+end
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local TeleportService = game:GetService("TeleportService")
+local Lighting = game:GetService("Lighting")
+local Workspace = workspace
+
+local LP = Players.LocalPlayer
+if not LP then return end
+
+local genv = (type(getgenv) == "function" and getgenv()) or _G
+local prev = genv.__KITPVP
+if prev and prev.Running then
+	prev.Running = false
+	if prev.Unload then pcall(prev.Unload) end
+end
+
+local S = {
+	Running = true,
+	Aura = false, AuraRange = 15, AuraInterval = 420, AuraMode = "近い順",
+	FaceTarget = true, AutoCrit = true,
+	Hitbox = false, HitboxSize = 5,
+	Aim = false, AimFov = 150, AimSmooth = 18, AimPart = "頭", AimPred = 8, FovCircle = true,
+	AutoUse = false, UseHp = 40,
+	AutoPearl = false, PearlHp = 25,
+	AutoGuard = false,
+	AutoKit = false, KitName = "Sword",
+	Bridge = false,
+	Esp = false, EspBox = true, EspName = true, EspHp = true, EspDist = true, EspTracer = false, EspMax = 600,
+	EspColor = Color3.fromRGB(255, 70, 70),
+	SpeedOn = false, SpeedVal = 24,
+	JumpOn = false, JumpVal = 60,
+	InfJump = false,
+	Fly = false, FlySpeed = 50,
+	AntiKb = false, AntiKbVal = 50,
+	AntiVoid = false,
+	Opt = false,
+	Target = nil,
+	WallCheck = true, Rage = false, Chain = false, Strafe = false, Bots = false,
+	CritHop = true,
+	MaceAura = false, MaceMinFall = 18,
+	CrystalAura = false, CrystalRange = 18,
+	WindOpener = false,
+	AutoRocket = false,
+	NoSlow = false,
+	CamFovOn = false, CamFov = 90, CamDistOn = false, CamDist = 24,
+	BountyFirst = false,
+}
+genv.__KITPVP = S
+
+local function loadOsage()
+	local urls = {
+		"https://raw.githubusercontent.com/0rnx4/OSAGE-UI/main/main.lua",
+		"https://raw.githubusercontent.com/0rnx4/OSAGE-UI/main/standalone.lua",
+	}
+	for _, u in ipairs(urls) do
+		local ok, lib = pcall(function()
+			local src = game:HttpGet(u)
+			local fn = loadstring(src)
+			if not fn then error("loadstring") end
+			return fn()
+		end)
+		if ok and type(lib) == "table" and type(lib.CreateWindow) == "function" then
+			return lib
+		end
+	end
+	return nil
+end
+
+local OSAGE = loadOsage()
+if not OSAGE then return end
+
+local conns = {}
+local function conn(sig, fn)
+	local c = sig:Connect(fn)
+	conns[#conns + 1] = c
+	return c
+end
+
+local function myChar()
+	local c = LP.Character
+	if not c then return nil, nil, nil end
+	local hum = c:FindFirstChildOfClass("Humanoid")
+	local hrp = c:FindFirstChild("HumanoidRootPart")
+	return c, hum, hrp
+end
+
+local function alive(p)
+	if not p or p == LP or not p.Character then return nil end
+	local hum = p.Character:FindFirstChildOfClass("Humanoid")
+	local hrp = p.Character:FindFirstChild("HumanoidRootPart")
+	if not hum or not hrp or hum.Health <= 0 then return nil end
+	local ff = p.Character:FindFirstChildOfClass("ForceField")
+	if ff then return nil end
+	return hum, hrp
+end
+
+local function toolOf(char)
+	if not char then return nil end
+	for _, v in ipairs(char:GetChildren()) do
+		if v:IsA("Tool") then return v end
+	end
+	return nil
+end
+
+local function findBackpackTool(keys)
+	local bp = LP:FindFirstChildOfClass("Backpack")
+	local char = LP.Character
+	local function scan(parent)
+		if not parent then return nil end
+		for _, v in ipairs(parent:GetChildren()) do
+			if v:IsA("Tool") then
+				local n = string.lower(v.Name)
+				for _, k in ipairs(keys) do
+					if string.find(n, k, 1, true) then return v end
+				end
+			end
+		end
+		return nil
+	end
+	return scan(char) or scan(bp)
+end
+
+local function equipAndUse(tool)
+	if not tool then return false end
+	local _, hum = myChar()
+	if not hum then return false end
+	if tool.Parent ~= LP.Character then
+		pcall(function() hum:EquipTool(tool) end)
+		task.wait(0.08)
+	end
+	if tool.Parent == LP.Character then
+		pcall(function() tool:Activate() end)
+		return true
+	end
+	return false
+end
+
+local function hasBounty(p)
+	if not p or type(p.GetAttributes) ~= "function" then return false end
+	local ok, attrs = pcall(function() return p:GetAttributes() end)
+	if not ok or type(attrs) ~= "table" then return false end
+	for k, v in pairs(attrs) do
+		if string.find(string.lower(tostring(k)), "bounty", 1, true) and v ~= false and v ~= 0 and v ~= nil then
+			return true
+		end
+	end
+	return false
+end
+
+local function losClear(fromPos, toPos)
+	if not S.WallCheck then return true end
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local excl = {}
+	local c = LP.Character
+	if c then excl[#excl + 1] = c end
+	params.FilterDescendantsInstances = excl
+	local dir = toPos - fromPos
+	if dir.Magnitude < 0.1 then return true end
+	local hit = Workspace:Raycast(fromPos, dir, params)
+	if not hit then return true end
+	return hit.Distance >= dir.Magnitude - 2.5
+end
+
+local function scoreTarget(mode, cam, hum, hrp, d, myPos)
+	if not losClear(myPos, hrp.Position) then return math.huge end
+	if mode == "体力低い順" then
+		return hum.Health + d * 0.01
+	elseif mode == "画面中央" and cam then
+		local sp, on = cam:WorldToViewportPoint(hrp.Position)
+		if not on then return math.huge end
+		local cx, cy = cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2
+		return (Vector2.new(sp.X, sp.Y) - Vector2.new(cx, cy)).Magnitude
+	end
+	return d
+end
+
+local function targetParts(t)
+	if not t then return nil, nil end
+	if typeof(t) == "Instance" and t:IsA("Player") then
+		return alive(t)
+	end
+	if typeof(t) == "Instance" and t:IsA("Model") then
+		local hum = t:FindFirstChildOfClass("Humanoid")
+		local hrp = t:FindFirstChild("HumanoidRootPart")
+		if hum and hrp and hum.Health > 0 then return hum, hrp end
+	end
+	return nil, nil
+end
+
+local botCache, botScanAt = {}, 0
+local function pickTarget(range, mode)
+	local _, _, myHrp = myChar()
+	if not myHrp then return nil end
+	local cam = Workspace.CurrentCamera
+	local best, bestScore = nil, math.huge
+	for _, p in ipairs(Players:GetPlayers()) do
+		local hum, hrp = alive(p)
+		if hum and hrp then
+			local d = (hrp.Position - myHrp.Position).Magnitude
+			if d <= range then
+				local score = scoreTarget(mode, cam, hum, hrp, d, myHrp.Position)
+				if S.BountyFirst and hasBounty(p) then score = score - 10000 end
+				if score < bestScore then bestScore, best = score, p end
+			end
+		end
+	end
+	if best then return best end
+	if S.Bots then
+		local now = os.clock()
+		if now - botScanAt > 1.5 then
+			botScanAt = now
+			botCache = {}
+			for _, m in ipairs(Workspace:GetChildren()) do
+				if m:IsA("Model") and m ~= LP.Character then
+					local hum = m:FindFirstChildOfClass("Humanoid")
+					local hrp = m:FindFirstChild("HumanoidRootPart")
+					local isPlayerChar = false
+					if hum and hrp then
+						for _, p in ipairs(Players:GetPlayers()) do
+							if p.Character == m then isPlayerChar = true break end
+						end
+					end
+					if hum and hrp and not isPlayerChar then
+						botCache[#botCache + 1] = m
+					end
+				end
+			end
+		end
+		for _, m in ipairs(botCache) do
+			local hum, hrp = targetParts(m)
+			if hum and hrp then
+				local d = (hrp.Position - myHrp.Position).Magnitude
+				if d <= range then
+					local score = scoreTarget(mode, cam, hum, hrp, d, myHrp.Position)
+					if score < bestScore then bestScore, best = score, m end
+				end
+			end
+		end
+	end
+	return best
+end
+
+local lastAttack = 0
+local auraWaitStart = 0
+local lastChainTarget = nil
+local lastWind, windTarget = 0, nil
+local function auraStep(now)
+	if not S.Aura then return end
+	local char, hum, myHrp = myChar()
+	if not char or not hum or not myHrp or hum.Health <= 0 then return end
+	local target = (S.Target and targetParts(S.Target) and S.Target) or pickTarget(S.AuraRange, S.AuraMode)
+	if S.Chain and target and target == lastChainTarget then
+		local alt = nil
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p ~= target then
+				local h2, r2 = alive(p)
+				if h2 and r2 and (r2.Position - myHrp.Position).Magnitude <= S.AuraRange then alt = p break end
+			end
+		end
+		if alt then target = alt end
+	end
+	if not target then auraWaitStart = 0 return end
+	local tHum, tHrp = targetParts(target)
+	if not tHum then return end
+	local dist = (tHrp.Position - myHrp.Position).Magnitude
+	if dist > S.AuraRange then auraWaitStart = 0 return end
+	if S.WindOpener and target ~= windTarget and dist >= 12 and (now - lastWind) > 6 then
+		local wind = findBackpackTool({ "wind" })
+		if wind then
+			local look = Vector3.new(tHrp.Position.X, myHrp.Position.Y, tHrp.Position.Z)
+			myHrp.CFrame = CFrame.lookAt(myHrp.Position, look)
+			if equipAndUse(wind) then lastWind, windTarget = now, target end
+		end
+	end
+	if S.FaceTarget then
+		local look = Vector3.new(tHrp.Position.X, myHrp.Position.Y, tHrp.Position.Z)
+		myHrp.CFrame = CFrame.lookAt(myHrp.Position, look)
+	end
+	local interval = S.Rage and math.max(80, S.AuraInterval * 0.45) or S.AuraInterval
+	if (now - lastAttack) * 1000 < interval then return end
+	if S.AutoCrit then
+		local vy = myHrp.AssemblyLinearVelocity.Y
+		if vy >= -4 then
+			if S.CritHop and hum.FloorMaterial ~= Enum.Material.Air then
+				pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
+			end
+			if auraWaitStart == 0 then auraWaitStart = now end
+			if (now - auraWaitStart) * 1000 < interval * 2.5 then return end
+		end
+	end
+	local tool = toolOf(char) or findBackpackTool({ "sword", "mace", "spear", "axe", "trident" })
+	if not tool then return end
+	if tool.Parent ~= char then
+		pcall(function() hum:EquipTool(tool) end)
+		task.wait(0.05)
+	end
+	if tool.Parent == char then
+		pcall(function() tool:Activate() end)
+		lastAttack = now
+		auraWaitStart = 0
+		lastChainTarget = target
+	end
+end
+
+local strafeFlip, strafeDir = 0, 1
+local function strafeStep(now)
+	if not (S.Aura and S.Strafe) then return end
+	local _, hum, myHrp = myChar()
+	if not hum or not myHrp then return end
+	local target = pickTarget(S.AuraRange * 1.3, "近い順")
+	if not target then return end
+	local _, tHrp = targetParts(target)
+	if not tHrp then return end
+	if now - strafeFlip > 1.2 then strafeFlip, strafeDir = now, -strafeDir end
+	local to = Vector3.new(tHrp.Position.X - myHrp.Position.X, 0, tHrp.Position.Z - myHrp.Position.Z)
+	if to.Magnitude < 0.5 then return end
+	local tangent = Vector3.new(-to.Z, 0, to.X).Unit * strafeDir
+	local inward = to.Unit * 0.25
+	pcall(function() hum:Move(tangent + inward, false) end)
+end
+
+local lastMace = 0
+local function maceStep(now)
+	if not S.MaceAura then return end
+	if (now - lastMace) < 0.3 then return end
+	local char, hum, myHrp = myChar()
+	if not char or not hum or not myHrp then return end
+	local tool = toolOf(char)
+	if not tool or not string.find(string.lower(tool.Name), "mace", 1, true) then return end
+	local vy = myHrp.AssemblyLinearVelocity.Y
+	if vy > -S.MaceMinFall then return end
+	local target = pickTarget(30, "近い順")
+	if not target then return end
+	local _, tHrp = targetParts(target)
+	if not tHrp then return end
+	local flat = (Vector3.new(tHrp.Position.X, 0, tHrp.Position.Z) - Vector3.new(myHrp.Position.X, 0, myHrp.Position.Z)).Magnitude
+	local above = myHrp.Position.Y - tHrp.Position.Y
+	if flat <= 9 and above >= 3 then
+		myHrp.CFrame = CFrame.lookAt(myHrp.Position, tHrp.Position)
+		pcall(function() tool:Activate() end)
+		lastMace = now
+	end
+end
+
+local lastCrystal, crystalScanAt, crystalCache = 0, 0, {}
+local function crystalStep(now)
+	if not S.CrystalAura then return end
+	if (now - lastCrystal) < 0.35 then return end
+	local char, hum, myHrp = myChar()
+	if not char or not hum or not myHrp then return end
+	if now - crystalScanAt > 1 then
+		crystalScanAt = now
+		crystalCache = {}
+		for _, m in ipairs(Workspace:GetChildren()) do
+			local n = string.lower(m.Name)
+			if string.find(n, "crystal", 1, true) and (m:IsA("Model") or m:IsA("BasePart")) then
+				crystalCache[#crystalCache + 1] = m
+			end
+		end
+	end
+	local tool = toolOf(char)
+	if not tool then return end
+	for _, c in ipairs(crystalCache) do
+		local cPos = nil
+		pcall(function()
+			if c:IsA("Model") then cPos = c:GetPivot().Position else cPos = c.Position end
+		end)
+		if cPos and (cPos - myHrp.Position).Magnitude <= S.CrystalRange then
+			local enemy = pickTarget(S.CrystalRange + 10, "近い順")
+			if enemy then
+				local _, eHrp = targetParts(enemy)
+				if eHrp and (eHrp.Position - cPos).Magnitude <= 8 then
+					myHrp.CFrame = CFrame.lookAt(myHrp.Position, cPos)
+					pcall(function() tool:Activate() end)
+					lastCrystal = now
+					return
+				end
+			end
+		end
+	end
+end
+
+local lastRocket = 0
+local function rocketStep(now)
+	if not (S.AutoRocket and S.Fly) then return end
+	if (now - lastRocket) < 1.6 then return end
+	local rocket = findBackpackTool({ "rocket", "firework" })
+	if rocket and equipAndUse(rocket) then lastRocket = now end
+end
+
+local lastUse = 0
+local function autoStep(now)
+	local char, hum = myChar()
+	if not char or not hum or hum.Health <= 0 then return end
+	if (now - lastUse) < 0.6 then return end
+	local hpPct = hum.Health / math.max(1, hum.MaxHealth) * 100
+	if S.AutoPearl and hpPct <= S.PearlHp then
+		local pearl = findBackpackTool({ "pearl" })
+		if pearl then
+			local enemy = pickTarget(40, "近い順")
+			local _, _, myHrp = myChar()
+			if enemy and myHrp then
+				local _, eHrp = alive(enemy)
+				if eHrp then
+					local away = (myHrp.Position - eHrp.Position)
+					away = Vector3.new(away.X, 0, away.Z)
+					if away.Magnitude > 0.1 then
+						myHrp.CFrame = CFrame.lookAt(myHrp.Position, myHrp.Position + away.Unit + Vector3.new(0, 0.35, 0))
+					end
+				end
+			end
+			if equipAndUse(pearl) then lastUse = now return end
+		end
+	end
+	if S.AutoUse and hpPct <= S.UseHp then
+		local item = findBackpackTool({ "totem" }) or findBackpackTool({ "apple", "golden", "gapple" })
+		if item and equipAndUse(item) then lastUse = now return end
+	end
+	if S.AutoGuard and hpPct <= 55 then
+		local shield = findBackpackTool({ "shield" })
+		if shield and shield.Parent ~= char then
+			pcall(function() hum:EquipTool(shield) end)
+			lastUse = now
+		end
+	end
+end
+
+local hbOrig = {}
+local function hitboxStep()
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LP and p.Character then
+			local hrp = p.Character:FindFirstChild("HumanoidRootPart")
+			if hrp then
+				if S.Hitbox then
+					if not hbOrig[p] or hbOrig[p].Part ~= hrp then
+						hbOrig[p] = { Part = hrp, Size = hrp.Size, Trans = hrp.Transparency, Collide = hrp.CanCollide }
+					end
+					local sz = S.HitboxSize
+					hrp.Size = Vector3.new(sz, sz, sz)
+					hrp.Transparency = 0.75
+					hrp.CanCollide = false
+				elseif hbOrig[p] then
+					hrp.Size = hbOrig[p].Size
+					hrp.Transparency = hbOrig[p].Trans
+					hrp.CanCollide = hbOrig[p].Collide
+					hbOrig[p] = nil
+				end
+			end
+		end
+	end
+end
+
+local function clearHitbox()
+	for p, o in pairs(hbOrig) do
+		if p.Character then
+			local hrp = p.Character:FindFirstChild("HumanoidRootPart")
+			if hrp then
+				hrp.Size = o.Size
+				hrp.Transparency = o.Trans
+				hrp.CanCollide = o.Collide
+			end
+		end
+	end
+	hbOrig = {}
+end
+
+local hasDrawing = (type(Drawing) == "table" or type(Drawing) == "userdata") and type(Drawing.new) == "function"
+local espPool = {}
+local fovCircle = nil
+if hasDrawing then
+	pcall(function()
+		fovCircle = Drawing.new("Circle")
+		fovCircle.Thickness = 1
+		fovCircle.NumSides = 48
+		fovCircle.Filled = false
+		fovCircle.Transparency = 0.7
+		fovCircle.Color = Color3.fromRGB(255, 255, 255)
+		fovCircle.Visible = false
+	end)
+end
+
+local function espEntry(p)
+	local e = espPool[p]
+	if e then return e end
+	if not hasDrawing then return nil end
+	e = {}
+	pcall(function()
+		e.Box = Drawing.new("Square")
+		e.Box.Thickness = 1
+		e.Box.Filled = false
+		e.Name = Drawing.new("Text")
+		e.Name.Size = 13
+		e.Name.Center = true
+		e.Name.Outline = true
+		e.Hp = Drawing.new("Line")
+		e.Hp.Thickness = 3
+		e.Tracer = Drawing.new("Line")
+		e.Tracer.Thickness = 1
+	end)
+	if not e.Box then return nil end
+	espPool[p] = e
+	return e
+end
+
+local function espHide(e)
+	if not e then return end
+	for _, d in pairs(e) do pcall(function() d.Visible = false end) end
+end
+
+local function espRemove(p)
+	local e = espPool[p]
+	if e then
+		for _, d in pairs(e) do pcall(function() d:Remove() end) end
+		espPool[p] = nil
+	end
+end
+
+local function espStep()
+	local cam = Workspace.CurrentCamera
+	if not cam then return end
+	if fovCircle then
+		if S.Aim and S.FovCircle then
+			fovCircle.Visible = true
+			fovCircle.Radius = S.AimFov
+			fovCircle.Position = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
+		else
+			fovCircle.Visible = false
+		end
+	end
+	if not hasDrawing then return end
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p == LP then continue end
+		local e = espEntry(p)
+		if not e then continue end
+		local hum, hrp = nil, nil
+		if S.Esp then hum, hrp = alive(p) end
+		if not hum or not hrp then espHide(e) continue end
+		local dist = (hrp.Position - cam.CFrame.Position).Magnitude
+		if dist > S.EspMax then espHide(e) continue end
+		local head = p.Character:FindFirstChild("Head")
+		local topPos = head and (head.Position + Vector3.new(0, 0.7, 0)) or (hrp.Position + Vector3.new(0, 2.6, 0))
+		local botPos = hrp.Position - Vector3.new(0, 3, 0)
+		local top, onTop = cam:WorldToViewportPoint(topPos)
+		local bot, onBot = cam:WorldToViewportPoint(botPos)
+		if not onTop and not onBot then espHide(e) continue end
+		local h = math.abs(top.Y - bot.Y)
+		local w = h * 0.55
+		local x, y = top.X - w / 2, top.Y
+		local col = S.EspColor
+		if S.EspBox and e.Box then
+			e.Box.Visible = true
+			e.Box.Position = Vector2.new(x, y)
+			e.Box.Size = Vector2.new(w, h)
+			e.Box.Color = col
+		elseif e.Box then e.Box.Visible = false end
+		if S.EspName and e.Name then
+			e.Name.Visible = true
+			local txt = p.DisplayName
+			if S.EspDist then txt = txt .. " [" .. math.floor(dist) .. "]" end
+			e.Name.Text = txt
+			e.Name.Position = Vector2.new(top.X, y - 16)
+			e.Name.Color = Color3.fromRGB(255, 255, 255)
+		elseif e.Name then e.Name.Visible = false end
+		if S.EspHp and e.Hp then
+			local f = math.clamp(hum.Health / math.max(1, hum.MaxHealth), 0, 1)
+			e.Hp.Visible = true
+			e.Hp.From = Vector2.new(x - 5, y + h)
+			e.Hp.To = Vector2.new(x - 5, y + h * (1 - f))
+			e.Hp.Color = Color3.fromRGB(255 * (1 - f), 255 * f, 40)
+		elseif e.Hp then e.Hp.Visible = false end
+		if S.EspTracer and e.Tracer then
+			e.Tracer.Visible = true
+			e.Tracer.From = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y)
+			e.Tracer.To = Vector2.new(bot.X, bot.Y)
+			e.Tracer.Color = col
+		elseif e.Tracer then e.Tracer.Visible = false end
+	end
+end
+
+local function aimStep()
+	if not S.Aim then return end
+	local cam = Workspace.CurrentCamera
+	if not cam then return end
+	local target = (S.Target and targetParts(S.Target) and S.Target) or pickTarget(1000, "画面中央")
+	if not target then return end
+	local hum, hrp = targetParts(target)
+	if not hum then return end
+	local tChar = (typeof(target) == "Instance" and target:IsA("Player")) and target.Character or target
+	local part = hrp
+	if S.AimPart == "頭" then
+		part = tChar:FindFirstChild("Head") or hrp
+	elseif S.AimPart == "胴" then
+		part = tChar:FindFirstChild("UpperTorso") or tChar:FindFirstChild("Torso") or hrp
+	end
+	local sp, on = cam:WorldToViewportPoint(part.Position)
+	if not on then return end
+	local center = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
+	if (Vector2.new(sp.X, sp.Y) - center).Magnitude > S.AimFov then return end
+	local aimPos = part.Position + hrp.AssemblyLinearVelocity * (S.AimPred / 100)
+	local alpha = math.clamp(S.AimSmooth / 100, 0.02, 1)
+	cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cam.CFrame.Position, aimPos), alpha)
+end
+
+local flyVel, flyGyro = nil, nil
+local function flySet(on)
+	local char, hum, hrp = myChar()
+	if not char or not hrp then return end
+	if on then
+		if not flyVel then
+			flyVel = Instance.new("BodyVelocity")
+			flyVel.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+			flyVel.P = 1200
+		end
+		if not flyGyro then
+			flyGyro = Instance.new("BodyGyro")
+			flyGyro.MaxTorque = Vector3.new(1e5, 1e5, 1e5)
+			flyGyro.P = 3000
+		end
+		flyVel.Parent = hrp
+		flyGyro.Parent = hrp
+		if hum then hum.PlatformStand = false end
+	else
+		if flyVel then flyVel.Parent = nil end
+		if flyGyro then flyGyro.Parent = nil end
+	end
+end
+
+local function flyStep()
+	if not S.Fly then return end
+	local char, hum, hrp = myChar()
+	if not char or not hum or not hrp then return end
+	if not flyVel or flyVel.Parent ~= hrp then flySet(true) end
+	local cam = Workspace.CurrentCamera
+	if not cam or not flyVel or not flyGyro then return end
+	local move = hum.MoveDirection
+	local vel = Vector3.new()
+	if move.Magnitude > 0.05 then
+		local look = cam.CFrame.LookVector
+		local flatLook = Vector3.new(look.X, 0, look.Z)
+		local fwd = 0
+		if flatLook.Magnitude > 0.01 then fwd = move:Dot(flatLook.Unit) end
+		vel = Vector3.new(move.X, look.Y * fwd, move.Z)
+		if vel.Magnitude > 0 then vel = vel.Unit * S.FlySpeed end
+	end
+	if hum.Jump then vel = vel + Vector3.new(0, S.FlySpeed * 0.8, 0) end
+	flyVel.Velocity = vel
+	flyGyro.CFrame = cam.CFrame
+end
+
+local safePos, lastSafe = nil, 0
+local function moveStep(now)
+	local char, hum, hrp = myChar()
+	if not char or not hum or not hrp then return end
+	if S.SpeedOn then hum.WalkSpeed = S.SpeedVal end
+	if S.JumpOn then
+		pcall(function() hum.JumpPower = S.JumpVal end)
+		pcall(function() hum.JumpHeight = S.JumpVal / 5 end)
+	end
+	if S.NoSlow then
+		local want = S.SpeedOn and S.SpeedVal or 16
+		if hum.WalkSpeed < want then hum.WalkSpeed = want end
+	end
+	if S.CamFovOn then
+		local cam = Workspace.CurrentCamera
+		if cam then cam.FieldOfView = S.CamFov end
+	end
+	if S.CamDistOn then
+		pcall(function()
+			LP.CameraMaxZoomDistance = S.CamDist
+			LP.CameraMinZoomDistance = 0.5
+		end)
+	end
+	if S.AntiKb and not S.Fly then
+		local v = hrp.AssemblyLinearVelocity
+		local flat = Vector3.new(v.X, 0, v.Z)
+		local limit = math.max(hum.WalkSpeed * 1.6, 26)
+		if flat.Magnitude > limit then
+			local keep = 1 - (S.AntiKbVal / 100)
+			local nv = flat.Unit * (limit + (flat.Magnitude - limit) * keep)
+			hrp.AssemblyLinearVelocity = Vector3.new(nv.X, v.Y, nv.Z)
+		end
+	end
+	if S.AntiVoid then
+		if hrp.Position.Y > 8 and hum.FloorMaterial ~= Enum.Material.Air then
+			if now - lastSafe > 1 then safePos, lastSafe = hrp.Position, now end
+		end
+		if hrp.Position.Y < -15 and safePos then
+			hrp.CFrame = CFrame.new(safePos + Vector3.new(0, 3, 0))
+			hrp.AssemblyLinearVelocity = Vector3.new()
+		end
+	end
+end
+
+local lastBridge = 0
+local function bridgeStep(now)
+	if not S.Bridge then return end
+	if (now - lastBridge) < 0.18 then return end
+	local char, hum, hrp = myChar()
+	if not char or not hum or not hrp then return end
+	if hum.MoveDirection.Magnitude < 0.1 then return end
+	local block = toolOf(char) or findBackpackTool({ "block", "wool", "plank", "cobble", "dirt", "obsidian" })
+	if not block then return end
+	if block.Parent ~= char then pcall(function() hum:EquipTool(block) end) return end
+	local cam = Workspace.CurrentCamera
+	if cam then
+		hrp.CFrame = CFrame.lookAt(hrp.Position, hrp.Position + Vector3.new(cam.CFrame.LookVector.X, -2.2, cam.CFrame.LookVector.Z))
+	end
+	pcall(function() block:Activate() end)
+	lastBridge = now
+end
+
+local function clickKit(name)
+	local pg = LP:FindFirstChildOfClass("PlayerGui")
+	if not pg then return false end
+	local want = string.lower(name)
+	for _, v in ipairs(pg:GetDescendants()) do
+		if v:IsA("GuiButton") and v.Visible then
+			local label = string.lower(v.Name)
+			for _, c in ipairs(v:GetDescendants()) do
+				if c:IsA("TextLabel") or c:IsA("TextButton") then
+					label = label .. " " .. string.lower(c.Text)
+				end
+			end
+			if string.find(label, want, 1, true) then
+				if type(firesignal) == "function" then
+					pcall(function() firesignal(v.MouseButton1Click) end)
+					return true
+				end
+				pcall(function() v:Activate() end)
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local optSaved = nil
+local function optSet(on)
+	local ws = Workspace
+	if on and not optSaved then
+		optSaved = {}
+		pcall(function()
+			local t = ws:FindFirstChildOfClass("Terrain")
+			if t then
+				optSaved.WaterWaveSize = t.WaterWaveSize
+				optSaved.WaterWaveSpeed = t.WaterWaveSpeed
+				optSaved.WaterReflectance = t.WaterReflectance
+				optSaved.WaterTransparency = t.WaterTransparency
+				t.WaterWaveSize = 0
+				t.WaterWaveSpeed = 0
+				t.WaterReflectance = 0
+				t.WaterTransparency = 0.6
+			end
+		end)
+		pcall(function()
+			optSaved.GlobalShadows = Lighting.GlobalShadows
+			optSaved.FogEnd = Lighting.FogEnd
+			Lighting.GlobalShadows = false
+			Lighting.FogEnd = 1e5
+		end)
+		pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
+		for _, v in ipairs(ws:GetDescendants()) do
+			if v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Beam") or v:IsA("Fire") or v:IsA("Smoke") or v:IsA("Sparkles") then
+				v.Enabled = false
+			end
+		end
+	elseif not on and optSaved then
+		pcall(function()
+			local t = ws:FindFirstChildOfClass("Terrain")
+			if t then
+				t.WaterWaveSize = optSaved.WaterWaveSize or 0.15
+				t.WaterWaveSpeed = optSaved.WaterWaveSpeed or 10
+				t.WaterReflectance = optSaved.WaterReflectance or 0.5
+				t.WaterTransparency = optSaved.WaterTransparency or 0.3
+			end
+		end)
+		pcall(function()
+			Lighting.GlobalShadows = optSaved.GlobalShadows
+			Lighting.FogEnd = optSaved.FogEnd
+		end)
+		pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Automatic end)
+		optSaved = nil
+	end
+end
+
+local Window = OSAGE:CreateWindow({ Title = "Kit PVP FFA", Subtitle = "OSAGE UI", ToggleKey = "RightShift" })
+
+local TabCombat = Window:Tab("戦闘")
+TabCombat:Toggle("キルオーラ", { Flag = "kp_aura", Default = false, Callback = function(v) S.Aura = v end })
+TabCombat:Slider("オーラ範囲", { Flag = "kp_aura_range", Min = 8, Max = 25, Default = 15, Suffix = " studs", Callback = function(v) S.AuraRange = v end })
+TabCombat:Slider("攻撃間隔", { Flag = "kp_aura_int", Min = 100, Max = 1000, Default = 420, Suffix = " ms", Desc = "1.21の攻撃クールダウン意識", Callback = function(v) S.AuraInterval = v end })
+TabCombat:Dropdown("対象の選び方", { Flag = "kp_aura_mode", Options = { "近い順", "体力低い順", "画面中央" }, Default = "近い順", Callback = function(v) S.AuraMode = v end })
+TabCombat:Toggle("攻撃時に相手を向く", { Flag = "kp_face", Default = true, Callback = function(v) S.FaceTarget = v end })
+TabCombat:Toggle("自動クリティカル", { Flag = "kp_crit", Default = true, Desc = "落下中の攻撃を優先、詰まったら通常攻撃", Callback = function(v) S.AutoCrit = v end })
+TabCombat:Toggle("跳んでクリティカル", { Flag = "kp_crithop", Default = true, Desc = "平地では自動で跳んで落下攻撃を作る", Callback = function(v) S.CritHop = v end })
+TabCombat:Toggle("壁チェック", { Flag = "kp_wall", Default = true, Desc = "壁の向こうの敵は殴らない", Callback = function(v) S.WallCheck = v end })
+TabCombat:Toggle("レイジ", { Flag = "kp_rage", Default = false, Desc = "攻撃間隔を半分以下にする。1発の威力は落ちる場合あり", Callback = function(v) S.Rage = v end })
+TabCombat:Toggle("チェイン", { Flag = "kp_chain", Default = false, Desc = "複数敵を交互に殴る", Callback = function(v) S.Chain = v end })
+TabCombat:Toggle("自動ストレイフ", { Flag = "kp_strafe", Default = false, Desc = "対象の周りを回りながら戦う", Callback = function(v) S.Strafe = v end })
+TabCombat:Toggle("ボットも対象", { Flag = "kp_bots", Default = false, Callback = function(v) S.Bots = v end })
+TabCombat:Toggle("賞金首を優先", { Flag = "kp_bounty", Default = false, Callback = function(v) S.BountyFirst = v end })
+TabCombat:Toggle("ヒットボックス拡大", { Flag = "kp_hb", Default = false, Callback = function(v) S.Hitbox = v if not v then clearHitbox() end end })
+TabCombat:Slider("ヒットボックスの大きさ", { Flag = "kp_hb_size", Min = 2, Max = 12, Default = 5, Decimals = 1, Callback = function(v) S.HitboxSize = v end })
+
+local TabAim = Window:Tab("エイム")
+TabAim:Toggle("エイムボット", { Flag = "kp_aim", Default = false, Callback = function(v) S.Aim = v end })
+TabAim:Slider("エイム範囲", { Flag = "kp_aim_fov", Min = 40, Max = 400, Default = 150, Suffix = " px", Callback = function(v) S.AimFov = v end })
+TabAim:Toggle("範囲の円を表示", { Flag = "kp_fovc", Default = true, Callback = function(v) S.FovCircle = v end })
+TabAim:Slider("滑らかさ", { Flag = "kp_aim_smooth", Min = 2, Max = 100, Default = 18, Desc = "大きいほど速く吸着", Callback = function(v) S.AimSmooth = v end })
+TabAim:Dropdown("狙う部位", { Flag = "kp_aim_part", Options = { "頭", "胴", "中心" }, Default = "頭", Callback = function(v) S.AimPart = v end })
+TabAim:Slider("予測", { Flag = "kp_aim_pred", Min = 0, Max = 30, Default = 8, Callback = function(v) S.AimPred = v end })
+TabAim:Button("次の対象に切替", function()
+	local cur = S.Target
+	local list = {}
+	for _, p in ipairs(Players:GetPlayers()) do if alive(p) then list[#list + 1] = p end end
+	if #list == 0 then OSAGE:Notify("対象がいない") return end
+	local idx = 0
+	for i, p in ipairs(list) do if p == cur then idx = i end end
+	S.Target = list[(idx % #list) + 1]
+	OSAGE:Notify("対象: " .. S.Target.DisplayName)
+end)
+TabAim:Button("対象を解除", function() S.Target = nil end)
+TabAim:Section("視点")
+TabAim:Toggle("視野角を変更", { Flag = "kp_camfov_on", Default = false, Callback = function(v) S.CamFovOn = v end })
+TabAim:Slider("視野角", { Flag = "kp_camfov", Min = 70, Max = 120, Default = 90, Callback = function(v) S.CamFov = v end })
+TabAim:Toggle("三人称の距離を変更", { Flag = "kp_camdist_on", Default = false, Callback = function(v) S.CamDistOn = v end })
+TabAim:Slider("三人称の距離", { Flag = "kp_camdist", Min = 8, Max = 80, Default = 24, Callback = function(v) S.CamDist = v end })
+
+local TabSpecial = Window:Tab("特殊")
+TabSpecial:Toggle("メイスオーラ", { Flag = "kp_mace", Default = false, Desc = "メイス持ちで敵の真上から落下攻撃した瞬間に殴る", Callback = function(v) S.MaceAura = v end })
+TabSpecial:Slider("メイスの最低落下速度", { Flag = "kp_mace_fall", Min = 5, Max = 60, Default = 18, Callback = function(v) S.MaceMinFall = v end })
+TabSpecial:Toggle("クリスタルオーラ", { Flag = "kp_crystal", Default = false, Desc = "敵の近くのエンドクリスタルを殴って起爆", Callback = function(v) S.CrystalAura = v end })
+TabSpecial:Slider("クリスタルの範囲", { Flag = "kp_crystal_range", Min = 8, Max = 30, Default = 18, Suffix = " studs", Callback = function(v) S.CrystalRange = v end })
+TabSpecial:Toggle("ウィンドオープナー", { Flag = "kp_wind", Default = false, Desc = "戦闘開始時にウィンドチャージで詰める", Callback = function(v) S.WindOpener = v end })
+TabSpecial:Paragraph("特殊タブはキット依存。メイスはメイス系、クリスタルはEnd Crystalsキットで真価を発揮する。")
+
+local TabAuto = Window:Tab("自動")
+TabAuto:Toggle("自動トーテム・金リンゴ", { Flag = "kp_autouse", Default = false, Callback = function(v) S.AutoUse = v end })
+TabAuto:Slider("使う体力", { Flag = "kp_usehp", Min = 10, Max = 90, Default = 40, Suffix = " %以下", Callback = function(v) S.UseHp = v end })
+TabAuto:Toggle("自動パール脱出", { Flag = "kp_pearl", Default = false, Desc = "体力が減ったら敵と逆方向へ投げる", Callback = function(v) S.AutoPearl = v end })
+TabAuto:Slider("パールを使う体力", { Flag = "kp_pearlhp", Min = 5, Max = 60, Default = 25, Suffix = " %以下", Callback = function(v) S.PearlHp = v end })
+TabAuto:Toggle("自動シールド持ち替え", { Flag = "kp_guard", Default = false, Callback = function(v) S.AutoGuard = v end })
+TabAuto:Section("キット")
+TabAuto:Dropdown("キット", { Flag = "kp_kit", Options = { "Sword", "Mace", "Mace & Spear", "Elytra & Rockets", "TNT", "End Crystals", "Archer", "Orbital Strike" }, Default = "Sword", Callback = function(v) S.KitName = v end })
+TabAuto:Button("このキットを選ぶ", function()
+	if clickKit(S.KitName) then OSAGE:Notify("キット選択: " .. S.KitName) else OSAGE:Notify("キットボタンが見つからない") end
+end)
+TabAuto:Toggle("出現時に自動でキット選択", { Flag = "kp_autokit", Default = false, Callback = function(v) S.AutoKit = v end })
+
+local TabEsp = Window:Tab("ESP")
+TabEsp:Toggle("ESP", { Flag = "kp_esp", Default = false, Callback = function(v) S.Esp = v if not v then for p in pairs(espPool) do espHide(espPool[p]) end end end })
+TabEsp:Toggle("ボックス", { Flag = "kp_esp_box", Default = true, Callback = function(v) S.EspBox = v end })
+TabEsp:Toggle("名前", { Flag = "kp_esp_name", Default = true, Callback = function(v) S.EspName = v end })
+TabEsp:Toggle("体力バー", { Flag = "kp_esp_hp", Default = true, Callback = function(v) S.EspHp = v end })
+TabEsp:Toggle("距離", { Flag = "kp_esp_dist", Default = true, Callback = function(v) S.EspDist = v end })
+TabEsp:Toggle("トレーサー", { Flag = "kp_esp_tracer", Default = false, Callback = function(v) S.EspTracer = v end })
+TabEsp:Slider("最大距離", { Flag = "kp_esp_max", Min = 100, Max = 2000, Default = 600, Suffix = " studs", Callback = function(v) S.EspMax = v end })
+TabEsp:ColorPicker("敵の色", { Flag = "kp_esp_color", Default = Color3.fromRGB(255, 70, 70), Callback = function(v) S.EspColor = v end })
+
+local TabMove = Window:Tab("移動")
+TabMove:Toggle("速度変更", { Flag = "kp_speed_on", Default = false, Callback = function(v) S.SpeedOn = v end })
+TabMove:Slider("速度", { Flag = "kp_speed", Min = 16, Max = 80, Default = 24, Callback = function(v) S.SpeedVal = v end })
+TabMove:Toggle("ジャンプ力変更", { Flag = "kp_jump_on", Default = false, Callback = function(v) S.JumpOn = v end })
+TabMove:Slider("ジャンプ力", { Flag = "kp_jump", Min = 50, Max = 150, Default = 60, Callback = function(v) S.JumpVal = v end })
+TabMove:Toggle("無限ジャンプ", { Flag = "kp_infjump", Default = false, Desc = "ジャンプボタンの連打で空中でも跳べる", Callback = function(v) S.InfJump = v end })
+TabMove:Toggle("フライ", { Flag = "kp_fly", Default = false, Callback = function(v) S.Fly = v flySet(v) end })
+TabMove:Slider("フライ速度", { Flag = "kp_fly_speed", Min = 10, Max = 200, Default = 50, Callback = function(v) S.FlySpeed = v end })
+TabMove:Toggle("ノックバック軽減", { Flag = "kp_antikb", Default = false, Callback = function(v) S.AntiKb = v end })
+TabMove:Slider("軽減率", { Flag = "kp_antikb_val", Min = 10, Max = 100, Default = 50, Suffix = " %", Callback = function(v) S.AntiKbVal = v end })
+TabMove:Toggle("落下したら戻る", { Flag = "kp_antivoid", Default = false, Callback = function(v) S.AntiVoid = v end })
+TabMove:Toggle("自動ブリッジ", { Flag = "kp_bridge", Default = false, Desc = "ブロック系を持って移動中、下向きに自動設置", Callback = function(v) S.Bridge = v end })
+TabMove:Toggle("ノースロー", { Flag = "kp_noslow", Default = false, Desc = "アイテム使用や被弾で歩速が落ちないよう維持", Callback = function(v) S.NoSlow = v end })
+TabMove:Toggle("フライ中にロケット自動使用", { Flag = "kp_rocket", Default = false, Desc = "Elytraキット用。ロケット系アイテムを定期使用", Callback = function(v) S.AutoRocket = v end })
+
+local TabOpt = Window:Tab("軽量化")
+TabOpt:Toggle("FPS最適化", { Flag = "kp_opt", Default = false, Desc = "影・水・パーティクルを切る。切ると元に戻す", Callback = function(v) S.Opt = v optSet(v) end })
+TabOpt:Button("全機能OFF", function()
+	S.Aura, S.Aim, S.Esp, S.Fly, S.Hitbox = false, false, false, false, false
+	flySet(false)
+	clearHitbox()
+	optSet(false)
+	OSAGE:Notify("全機能OFF")
+end)
+
+local TabSys = Window:Tab("設定")
+TabSys:Paragraph("Kit PVP FFA専用。PlaceIdで判定してるので他のゲームでは動かない。キット・武器のリモートは公開情報が無いため、攻撃は手持ちツールのActivate方式（実機の仕様に依存しない汎用方式）。")
+TabSys:Button("再参加", function() pcall(function() TeleportService:Teleport(PLACE_ID, LP) end) end)
+TabSys:Button("サーバー移動", function()
+	local ok = pcall(function()
+		local HttpService = game:GetService("HttpService")
+		local url = "https://games.roblox.com/v1/games/" .. PLACE_ID .. "/servers/Public?sortOrder=Desc&limit=100"
+		local data = HttpService:JSONDecode(game:HttpGet(url))
+		for _, srv in ipairs(data.data) do
+			if srv.id ~= game.JobId and srv.playing < srv.maxPlayers then
+				TeleportService:TeleportToPlaceInstance(PLACE_ID, srv.id, LP)
+				return
+			end
+		end
+		error("no server")
+	end)
+	if not ok then OSAGE:Notify("空きサーバーが見つからない") end
+end)
+TabSys:Button("アンロード", { DoubleClick = true, Callback = function() S.Unload() end })
+
+conn(UIS.JumpRequest, function()
+	if not S.Running or not S.InfJump then return end
+	local _, hum = myChar()
+	if hum then pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end) end
+end)
+
+conn(Players.PlayerRemoving, function(p)
+	espRemove(p)
+	hbOrig[p] = nil
+	if S.Target == p then S.Target = nil end
+end)
+
+conn(LP.CharacterAdded, function()
+	task.wait(0.6)
+	if not S.Running then return end
+	if S.AutoKit then clickKit(S.KitName) end
+	if S.Fly then flySet(true) end
+	if S.Hitbox then hbOrig = {} end
+end)
+
+local acc = 0
+conn(RunService.Heartbeat, function(dt)
+	if not S.Running then return end
+	local now = os.clock()
+	pcall(auraStep, now)
+	pcall(autoStep, now)
+	pcall(moveStep, now)
+	pcall(bridgeStep, now)
+	pcall(strafeStep, now)
+	pcall(maceStep, now)
+	pcall(crystalStep, now)
+	pcall(rocketStep, now)
+	acc = acc + dt
+	if acc >= 0.25 then
+		acc = 0
+		if S.Hitbox then pcall(hitboxStep) end
+	end
+end)
+
+conn(RunService.RenderStepped, function()
+	if not S.Running then return end
+	pcall(aimStep)
+	pcall(flyStep)
+	pcall(espStep)
+end)
+
+function S.Unload()
+	S.Running = false
+	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	flySet(false)
+	if flyVel then pcall(function() flyVel:Destroy() end) flyVel = nil end
+	if flyGyro then pcall(function() flyGyro:Destroy() end) flyGyro = nil end
+	clearHitbox()
+	optSet(false)
+	for p in pairs(espPool) do espRemove(p) end
+	if fovCircle then pcall(function() fovCircle:Remove() end) fovCircle = nil end
+	pcall(function() OSAGE:Unload() end)
+end
+
+OSAGE:Notify("Kit PVP FFA 読み込み完了")
