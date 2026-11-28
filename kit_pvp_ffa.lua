@@ -365,6 +365,7 @@ end
 
 local lastAttack = 0
 local auraWaitStart = 0
+local lastWind, windTarget = 0, nil
 local lastChase = 0
 local swingTgt, swingHp, swingCount, swingCheck = nil, 0, 0, 0
 local waitTarget = nil
@@ -655,8 +656,10 @@ local function autoStep(now)
 			if equipAndUse(pearl) then lastUse = now return end
 		end
 	end
-	if S.AutoUse and hpPct <= S.UseHp then
-		local item = findBackpackTool({ "totem" }) or findBackpackTool({ "apple", "golden", "gapple" })
+	if S.AutoUse then
+		local item = nil
+		if hpPct <= 25 then item = findBackpackTool({ "totem" }) end
+		if not item and hpPct <= S.UseHp then item = findBackpackTool({ "apple", "golden", "gapple" }) end
 		if item and equipAndUse(item) then lastUse = now return end
 	end
 	if S.AutoGuard and hpPct <= 55 then
@@ -935,7 +938,18 @@ local function bridgeStep(now)
 	local char, hum, hrp = myChar()
 	if not char or not hum or not hrp then return end
 	if hum.MoveDirection.Magnitude < 0.1 then return end
-	local block = toolOf(char) or findBackpackTool({ "block", "wool", "plank", "cobble", "dirt", "obsidian" })
+	local blockKeys = { "block", "wool", "plank", "cobble", "dirt", "obsidian" }
+	local block = nil
+	for _, t in ipairs(char:GetChildren()) do
+		if t:IsA("Tool") then
+			local n = string.lower(t.Name)
+			for _, k in ipairs(blockKeys) do
+				if string.find(n, k, 1, true) then block = t break end
+			end
+			if block then break end
+		end
+	end
+	block = block or findBackpackTool(blockKeys)
 	if not block then return end
 	if block.Parent ~= char then pcall(function() hum:EquipTool(block) end) return end
 	local cam = Workspace.CurrentCamera
