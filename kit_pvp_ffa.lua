@@ -52,6 +52,7 @@ local S = {
 	NoSlow = false,
 	CamFovOn = false, CamFov = 90, CamDistOn = false, CamDist = 24,
 	BountyFirst = false,
+	AtkMode = "両方", Chase = true, ChaseRange = 45,
 }
 genv.__KITPVP = S
 
@@ -126,6 +127,38 @@ local function findBackpackTool(keys)
 		return nil
 	end
 	return scan(char) or scan(bp)
+end
+
+local function clickInput()
+	if type(mouse1press) == "function" and type(mouse1release) == "function" then
+		pcall(function()
+			mouse1press()
+			task.wait(0.03)
+			mouse1release()
+		end)
+		return true
+	end
+	local ok = pcall(function()
+		local vim = game:GetService("VirtualInputManager")
+		local cam = Workspace.CurrentCamera
+		local x, y = 0, 0
+		if cam then x, y = cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2 end
+		vim:SendMouseButtonEvent(x, y, 0, true, game, 0)
+		vim:SendMouseButtonEvent(x, y, 0, false, game, 0)
+	end)
+	return ok
+end
+
+local function swingTool(tool)
+	if not tool then return false end
+	local mode = S.AtkMode
+	if mode ~= "クリックのみ" then
+		pcall(function() tool:Activate() end)
+	end
+	if mode ~= "Activateのみ" then
+		clickInput()
+	end
+	return true
 end
 
 local function equipAndUse(tool)
@@ -257,7 +290,8 @@ local function auraStep(now)
 	if not S.Aura then return end
 	local char, hum, myHrp = myChar()
 	if not char or not hum or not myHrp or hum.Health <= 0 then return end
-	local target = (S.Target and targetParts(S.Target) and S.Target) or pickTarget(S.AuraRange, S.AuraMode)
+	local pickRange = (S.Chase and S.ChaseRange) or S.AuraRange
+	local target = (S.Target and targetParts(S.Target) and S.Target) or pickTarget(pickRange, S.AuraMode)
 	if S.Chain and target and target == lastChainTarget then
 		local alt = nil
 		for _, p in ipairs(Players:GetPlayers()) do
@@ -272,7 +306,15 @@ local function auraStep(now)
 	local tHum, tHrp = targetParts(target)
 	if not tHum then return end
 	local dist = (tHrp.Position - myHrp.Position).Magnitude
-	if dist > S.AuraRange then auraWaitStart = 0 return end
+	if dist > S.AuraRange then
+		if S.Chase then
+			local look = Vector3.new(tHrp.Position.X, myHrp.Position.Y, tHrp.Position.Z)
+			myHrp.CFrame = CFrame.lookAt(myHrp.Position, look)
+			pcall(function() hum:MoveTo(tHrp.Position) end)
+		end
+		auraWaitStart = 0
+		return
+	end
 	if S.WindOpener and target ~= windTarget and dist >= 12 and (now - lastWind) > 6 then
 		local wind = findBackpackTool({ "wind" })
 		if wind then
@@ -304,7 +346,7 @@ local function auraStep(now)
 		task.wait(0.05)
 	end
 	if tool.Parent == char then
-		pcall(function() tool:Activate() end)
+		swingTool(tool)
 		lastAttack = now
 		auraWaitStart = 0
 		lastChainTarget = target
@@ -346,7 +388,7 @@ local function maceStep(now)
 	local above = myHrp.Position.Y - tHrp.Position.Y
 	if flat <= 9 and above >= 3 then
 		myHrp.CFrame = CFrame.lookAt(myHrp.Position, tHrp.Position)
-		pcall(function() tool:Activate() end)
+		swingTool(tool)
 		lastMace = now
 	end
 end
@@ -380,7 +422,7 @@ local function crystalStep(now)
 				local _, eHrp = targetParts(enemy)
 				if eHrp and (eHrp.Position - cPos).Magnitude <= 8 then
 					myHrp.CFrame = CFrame.lookAt(myHrp.Position, cPos)
-					pcall(function() tool:Activate() end)
+					swingTool(tool)
 					lastCrystal = now
 					return
 				end
@@ -494,9 +536,11 @@ local function espEntry(p)
 	if not hasDrawing then return nil end
 	e = {}
 	pcall(function()
-		e.Box = Drawing.new("Square")
-		e.Box.Thickness = 1
-		e.Box.Filled = false
+		for i = 1, 8 do
+			local ln = Drawing.new("Line")
+			ln.Thickness = 1
+			e["L" .. i] = ln
+		end
 		e.Name = Drawing.new("Text")
 		e.Name.Size = 13
 		e.Name.Center = true
@@ -506,7 +550,7 @@ local function espEntry(p)
 		e.Tracer = Drawing.new("Line")
 		e.Tracer.Thickness = 1
 	end)
-	if not e.Box then return nil end
+	if not e.L1 then return nil end
 	espPool[p] = e
 	return e
 end
@@ -556,12 +600,25 @@ local function espStep()
 		local w = h * 0.55
 		local x, y = top.X - w / 2, top.Y
 		local col = S.EspColor
-		if S.EspBox and e.Box then
-			e.Box.Visible = true
-			e.Box.Position = Vector2.new(x, y)
-			e.Box.Size = Vector2.new(w, h)
-			e.Box.Color = col
-		elseif e.Box then e.Box.Visible = false end
+		if S.EspBox and e.L1 then
+			local len = math.min(w, h) * 0.3
+			local segs = {
+				{ x, y, x + len, y }, { x, y, x, y + len },
+				{ x + w - len, y, x + w, y }, { x + w, y, x + w, y + len },
+				{ x, y + h - len, x, y + h }, { x, y + h, x + len, y + h },
+				{ x + w, y + h - len, x + w, y + h }, { x + w - len, y + h, x + w, y + h },
+			}
+			for i = 1, 8 do
+				local ln = e["L" .. i]
+				local sg = segs[i]
+				ln.Visible = true
+				ln.From = Vector2.new(sg[1], sg[2])
+				ln.To = Vector2.new(sg[3], sg[4])
+				ln.Color = col
+			end
+		elseif e.L1 then
+			for i = 1, 8 do e["L" .. i].Visible = false end
+		end
 		if S.EspName and e.Name then
 			e.Name.Visible = true
 			local txt = p.DisplayName
@@ -796,6 +853,9 @@ local Window = OSAGE:CreateWindow({ Title = "Kit PVP FFA", Subtitle = "OSAGE UI"
 
 local TabCombat = Window:Tab("戦闘")
 TabCombat:Toggle("キルオーラ", { Flag = "kp_aura", Default = false, Callback = function(v) S.Aura = v end })
+TabCombat:Dropdown("攻撃方式", { Flag = "kp_atkmode", Options = { "両方", "Activateのみ", "クリックのみ" }, Default = "両方", Desc = "武器の仕様に合わせて両経路で殴る", Callback = function(v) S.AtkMode = v end })
+TabCombat:Toggle("対象を追跡", { Flag = "kp_chase", Default = true, Desc = "届かない敵には自動で近づく", Callback = function(v) S.Chase = v end })
+TabCombat:Slider("追跡の範囲", { Flag = "kp_chase_range", Min = 15, Max = 120, Default = 45, Suffix = " studs", Callback = function(v) S.ChaseRange = v end })
 TabCombat:Slider("オーラ範囲", { Flag = "kp_aura_range", Min = 8, Max = 25, Default = 15, Suffix = " studs", Callback = function(v) S.AuraRange = v end })
 TabCombat:Slider("攻撃間隔", { Flag = "kp_aura_int", Min = 100, Max = 1000, Default = 420, Suffix = " ms", Desc = "1.21の攻撃クールダウン意識", Callback = function(v) S.AuraInterval = v end })
 TabCombat:Dropdown("対象の選び方", { Flag = "kp_aura_mode", Options = { "近い順", "体力低い順", "画面中央" }, Default = "近い順", Callback = function(v) S.AuraMode = v end })
