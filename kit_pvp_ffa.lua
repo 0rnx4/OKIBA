@@ -53,6 +53,7 @@ local S = {
 	CamFovOn = false, CamFov = 90, CamDistOn = false, CamDist = 24,
 	BountyFirst = false,
 	AtkMode = "両方", Chase = true, ChaseRange = 45,
+	OptLevel = "中", FpsCap = "無制限",
 }
 genv.__KITPVP = S
 
@@ -107,6 +108,20 @@ local function toolOf(char)
 	if not char then return nil end
 	for _, v in ipairs(char:GetChildren()) do
 		if v:IsA("Tool") then return v end
+	end
+	return nil
+end
+
+local WEAPON_KEYS = { "sword", "mace", "spear", "axe", "trident", "bow", "knife" }
+local function weaponOf(char)
+	if not char then return nil end
+	for _, v in ipairs(char:GetChildren()) do
+		if v:IsA("Tool") then
+			local n = string.lower(v.Name)
+			for _, k in ipairs(WEAPON_KEYS) do
+				if string.find(n, k, 1, true) then return v end
+			end
+		end
 	end
 	return nil
 end
@@ -230,9 +245,15 @@ local function targetParts(t)
 end
 
 local botCache, botScanAt = {}, 0
+local tcCache = { at = 0, key = "", val = nil }
 local function pickTarget(range, mode)
 	local _, _, myHrp = myChar()
 	if not myHrp then return nil end
+	local tcKey = range .. "|" .. mode .. "|" .. (S.Bots and "1" or "0") .. (S.BountyFirst and "1" or "0") .. (S.WallCheck and "1" or "0")
+	local tcNow = os.clock()
+	if tcNow - tcCache.at < 0.08 and tcCache.key == tcKey then
+		if tcCache.val == nil or targetParts(tcCache.val) then return tcCache.val end
+	end
 	local cam = Workspace.CurrentCamera
 	local best, bestScore = nil, math.huge
 	for _, p in ipairs(Players:GetPlayers()) do
@@ -246,7 +267,10 @@ local function pickTarget(range, mode)
 			end
 		end
 	end
-	if best then return best end
+	if best then
+		tcCache.at, tcCache.key, tcCache.val = tcNow, tcKey, best
+		return best
+	end
 	if S.Bots then
 		local now = os.clock()
 		if now - botScanAt > 1.5 then
@@ -279,11 +303,13 @@ local function pickTarget(range, mode)
 			end
 		end
 	end
+	tcCache.at, tcCache.key, tcCache.val = tcNow, tcKey, best
 	return best
 end
 
 local lastAttack = 0
 local auraWaitStart = 0
+local lastChase = 0
 local lastChainTarget = nil
 local lastWind, windTarget = 0, nil
 local function auraStep(now)
@@ -310,7 +336,10 @@ local function auraStep(now)
 		if S.Chase then
 			local look = Vector3.new(tHrp.Position.X, myHrp.Position.Y, tHrp.Position.Z)
 			myHrp.CFrame = CFrame.lookAt(myHrp.Position, look)
-			pcall(function() hum:MoveTo(tHrp.Position) end)
+			if now - lastChase > 0.15 then
+				lastChase = now
+				pcall(function() hum:MoveTo(tHrp.Position) end)
+			end
 		end
 		auraWaitStart = 0
 		return
@@ -339,7 +368,7 @@ local function auraStep(now)
 			if (now - auraWaitStart) * 1000 < interval * 2.5 then return end
 		end
 	end
-	local tool = toolOf(char) or findBackpackTool({ "sword", "mace", "spear", "axe", "trident" })
+	local tool = weaponOf(char) or findBackpackTool(WEAPON_KEYS)
 	if not tool then return end
 	if tool.Parent ~= char then
 		pcall(function() hum:EquipTool(tool) end)
@@ -409,7 +438,7 @@ local function crystalStep(now)
 			end
 		end
 	end
-	local tool = toolOf(char)
+	local tool = weaponOf(char) or toolOf(char)
 	if not tool then return end
 	for _, c in ipairs(crystalCache) do
 		local cPos = nil
@@ -747,10 +776,10 @@ local function moveStep(now)
 		end
 	end
 	if S.AntiVoid then
-		if hrp.Position.Y > 8 and hum.FloorMaterial ~= Enum.Material.Air then
+		if hum.FloorMaterial ~= Enum.Material.Air then
 			if now - lastSafe > 1 then safePos, lastSafe = hrp.Position, now end
 		end
-		if hrp.Position.Y < -15 and safePos then
+		if safePos and (hrp.Position.Y < safePos.Y - 25 or hrp.Position.Y < -30) then
 			hrp.CFrame = CFrame.new(safePos + Vector3.new(0, 3, 0))
 			hrp.AssemblyLinearVelocity = Vector3.new()
 		end
@@ -792,67 +821,121 @@ local function clickKit(name)
 					pcall(function() firesignal(v.MouseButton1Click) end)
 					return true
 				end
-				pcall(function() v:Activate() end)
-				return true
+				local clicked = pcall(function()
+					local vim = game:GetService("VirtualInputManager")
+					local cx = v.AbsolutePosition.X + v.AbsoluteSize.X / 2
+					local cy = v.AbsolutePosition.Y + v.AbsoluteSize.Y / 2
+					vim:SendMouseButtonEvent(cx, cy, 0, true, game, 0)
+					vim:SendMouseButtonEvent(cx, cy, 0, false, game, 0)
+				end)
+				return clicked
 			end
 		end
 	end
 	return false
 end
 
-local optSaved = nil
-local function optSet(on)
-	local ws = Workspace
-	if on and not optSaved then
-		optSaved = {}
-		pcall(function()
-			local t = ws:FindFirstChildOfClass("Terrain")
-			if t then
-				optSaved.WaterWaveSize = t.WaterWaveSize
-				optSaved.WaterWaveSpeed = t.WaterWaveSpeed
-				optSaved.WaterReflectance = t.WaterReflectance
-				optSaved.WaterTransparency = t.WaterTransparency
-				t.WaterWaveSize = 0
-				t.WaterWaveSpeed = 0
-				t.WaterReflectance = 0
-				t.WaterTransparency = 0.6
+local optStore = {}
+local optActive = false
+local function optPut(inst, prop, val)
+	if not inst then return end
+	local rec = optStore[inst]
+	if not rec then rec = {} optStore[inst] = rec end
+	if rec[prop] == nil then
+		local ok, cur = pcall(function() return inst[prop] end)
+		if ok then rec[prop] = cur end
+	end
+	pcall(function() inst[prop] = val end)
+end
+
+local function optApply()
+	local level = (S.OptLevel == "強" and 3) or (S.OptLevel == "軽" and 1) or 2
+	local charSet = {}
+	for _, pl in ipairs(Players:GetPlayers()) do
+		if pl.Character then charSet[pl.Character] = true end
+	end
+	optPut(Lighting, "GlobalShadows", false)
+	optPut(Lighting, "FogEnd", 1e5)
+	for _, v in ipairs(Lighting:GetChildren()) do
+		if v:IsA("PostEffect") then optPut(v, "Enabled", false) end
+	end
+	pcall(function()
+		local t = Workspace:FindFirstChildOfClass("Terrain")
+		if t then
+			optPut(t, "WaterWaveSize", 0)
+			optPut(t, "WaterWaveSpeed", 0)
+			optPut(t, "WaterReflectance", 0)
+			optPut(t, "WaterTransparency", 0.7)
+			optPut(t, "Decoration", false)
+		end
+	end)
+	pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
+	for _, v in ipairs(Workspace:GetDescendants()) do
+		if v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Beam") or v:IsA("Fire") or v:IsA("Smoke") or v:IsA("Sparkles") then
+			optPut(v, "Enabled", false)
+		elseif level >= 2 and (v:IsA("Decal") or v:IsA("Texture")) then
+			optPut(v, "Transparency", 1)
+		elseif level >= 2 and v:IsA("BasePart") then
+			optPut(v, "CastShadow", false)
+		end
+		if level >= 3 and v:IsA("MeshPart") then
+			local inChar = false
+			local anc = v.Parent
+			while anc do
+				if charSet[anc] then inChar = true break end
+				anc = anc.Parent
 			end
-		end)
-		pcall(function()
-			optSaved.GlobalShadows = Lighting.GlobalShadows
-			optSaved.FogEnd = Lighting.FogEnd
-			Lighting.GlobalShadows = false
-			Lighting.FogEnd = 1e5
-		end)
-		pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
-		for _, v in ipairs(ws:GetDescendants()) do
-			if v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Beam") or v:IsA("Fire") or v:IsA("Smoke") or v:IsA("Sparkles") then
-				v.Enabled = false
+			if not inChar then optPut(v, "TextureID", "") end
+		end
+	end
+	if level >= 3 then
+		for _, v in ipairs(Workspace:GetDescendants()) do
+			if v:IsA("BasePart") then
+				local inChar = false
+				local anc = v.Parent
+				while anc do
+					if charSet[anc] or anc == LP.Character then inChar = true break end
+					anc = anc.Parent
+				end
+				if not inChar then optPut(v, "Material", Enum.Material.SmoothPlastic) end
 			end
 		end
-	elseif not on and optSaved then
-		pcall(function()
-			local t = ws:FindFirstChildOfClass("Terrain")
-			if t then
-				t.WaterWaveSize = optSaved.WaterWaveSize or 0.15
-				t.WaterWaveSpeed = optSaved.WaterWaveSpeed or 10
-				t.WaterReflectance = optSaved.WaterReflectance or 0.5
-				t.WaterTransparency = optSaved.WaterTransparency or 0.3
-			end
-		end)
-		pcall(function()
-			Lighting.GlobalShadows = optSaved.GlobalShadows
-			Lighting.FogEnd = optSaved.FogEnd
-		end)
-		pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Automatic end)
-		optSaved = nil
+	end
+	optActive = true
+end
+
+local function optRestore()
+	for inst, rec in pairs(optStore) do
+		for prop, val in pairs(rec) do
+			pcall(function() inst[prop] = val end)
+		end
+	end
+	optStore = {}
+	pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Automatic end)
+	optActive = false
+end
+
+local function optSet(on)
+	if on then
+		if optActive then optRestore() end
+		optApply()
+	else
+		if optActive then optRestore() end
 	end
 end
 
+local function fpsCapApply()
+	if type(setfpscap) ~= "function" then return end
+	local caps = { ["30"] = 30, ["60"] = 60, ["120"] = 120, ["無制限"] = 999 }
+	local v = caps[S.FpsCap]
+	if v then pcall(function() setfpscap(v) end) end
+end
+
+local FEAT = {}
 local Window = OSAGE:CreateWindow({ Title = "Kit PVP FFA", Subtitle = "OSAGE UI", ToggleKey = "RightShift" })
 
 local TabCombat = Window:Tab("戦闘")
-TabCombat:Toggle("キルオーラ", { Flag = "kp_aura", Default = false, Callback = function(v) S.Aura = v end })
+FEAT[#FEAT + 1] = TabCombat:Toggle("キルオーラ", { Flag = "kp_aura", Default = false, Callback = function(v) S.Aura = v end })
 TabCombat:Dropdown("攻撃方式", { Flag = "kp_atkmode", Options = { "両方", "Activateのみ", "クリックのみ" }, Default = "両方", Desc = "武器の仕様に合わせて両経路で殴る", Callback = function(v) S.AtkMode = v end })
 TabCombat:Toggle("対象を追跡", { Flag = "kp_chase", Default = true, Desc = "届かない敵には自動で近づく", Callback = function(v) S.Chase = v end })
 TabCombat:Slider("追跡の範囲", { Flag = "kp_chase_range", Min = 15, Max = 120, Default = 45, Suffix = " studs", Callback = function(v) S.ChaseRange = v end })
@@ -863,16 +946,16 @@ TabCombat:Toggle("攻撃時に相手を向く", { Flag = "kp_face", Default = tr
 TabCombat:Toggle("自動クリティカル", { Flag = "kp_crit", Default = true, Desc = "落下中の攻撃を優先、詰まったら通常攻撃", Callback = function(v) S.AutoCrit = v end })
 TabCombat:Toggle("跳んでクリティカル", { Flag = "kp_crithop", Default = true, Desc = "平地では自動で跳んで落下攻撃を作る", Callback = function(v) S.CritHop = v end })
 TabCombat:Toggle("壁チェック", { Flag = "kp_wall", Default = true, Desc = "壁の向こうの敵は殴らない", Callback = function(v) S.WallCheck = v end })
-TabCombat:Toggle("レイジ", { Flag = "kp_rage", Default = false, Desc = "攻撃間隔を半分以下にする。1発の威力は落ちる場合あり", Callback = function(v) S.Rage = v end })
-TabCombat:Toggle("チェイン", { Flag = "kp_chain", Default = false, Desc = "複数敵を交互に殴る", Callback = function(v) S.Chain = v end })
-TabCombat:Toggle("自動ストレイフ", { Flag = "kp_strafe", Default = false, Desc = "対象の周りを回りながら戦う", Callback = function(v) S.Strafe = v end })
-TabCombat:Toggle("ボットも対象", { Flag = "kp_bots", Default = false, Callback = function(v) S.Bots = v end })
-TabCombat:Toggle("賞金首を優先", { Flag = "kp_bounty", Default = false, Callback = function(v) S.BountyFirst = v end })
-TabCombat:Toggle("ヒットボックス拡大", { Flag = "kp_hb", Default = false, Callback = function(v) S.Hitbox = v if not v then clearHitbox() end end })
+FEAT[#FEAT + 1] = TabCombat:Toggle("レイジ", { Flag = "kp_rage", Default = false, Desc = "攻撃間隔を半分以下にする。1発の威力は落ちる場合あり", Callback = function(v) S.Rage = v end })
+FEAT[#FEAT + 1] = TabCombat:Toggle("チェイン", { Flag = "kp_chain", Default = false, Desc = "複数敵を交互に殴る", Callback = function(v) S.Chain = v end })
+FEAT[#FEAT + 1] = TabCombat:Toggle("自動ストレイフ", { Flag = "kp_strafe", Default = false, Desc = "対象の周りを回りながら戦う", Callback = function(v) S.Strafe = v end })
+FEAT[#FEAT + 1] = TabCombat:Toggle("ボットも対象", { Flag = "kp_bots", Default = false, Callback = function(v) S.Bots = v end })
+FEAT[#FEAT + 1] = TabCombat:Toggle("賞金首を優先", { Flag = "kp_bounty", Default = false, Callback = function(v) S.BountyFirst = v end })
+FEAT[#FEAT + 1] = TabCombat:Toggle("ヒットボックス拡大", { Flag = "kp_hb", Default = false, Callback = function(v) S.Hitbox = v if not v then clearHitbox() end end })
 TabCombat:Slider("ヒットボックスの大きさ", { Flag = "kp_hb_size", Min = 2, Max = 12, Default = 5, Decimals = 1, Callback = function(v) S.HitboxSize = v end })
 
 local TabAim = Window:Tab("エイム")
-TabAim:Toggle("エイムボット", { Flag = "kp_aim", Default = false, Callback = function(v) S.Aim = v end })
+FEAT[#FEAT + 1] = TabAim:Toggle("エイムボット", { Flag = "kp_aim", Default = false, Callback = function(v) S.Aim = v end })
 TabAim:Slider("エイム範囲", { Flag = "kp_aim_fov", Min = 40, Max = 400, Default = 150, Suffix = " px", Callback = function(v) S.AimFov = v end })
 TabAim:Toggle("範囲の円を表示", { Flag = "kp_fovc", Default = true, Callback = function(v) S.FovCircle = v end })
 TabAim:Slider("滑らかさ", { Flag = "kp_aim_smooth", Min = 2, Max = 100, Default = 18, Desc = "大きいほど速く吸着", Callback = function(v) S.AimSmooth = v end })
@@ -890,34 +973,34 @@ TabAim:Button("次の対象に切替", function()
 end)
 TabAim:Button("対象を解除", function() S.Target = nil end)
 TabAim:Section("視点")
-TabAim:Toggle("視野角を変更", { Flag = "kp_camfov_on", Default = false, Callback = function(v) S.CamFovOn = v end })
+FEAT[#FEAT + 1] = TabAim:Toggle("視野角を変更", { Flag = "kp_camfov_on", Default = false, Callback = function(v) S.CamFovOn = v if not v then local c = Workspace.CurrentCamera if c then c.FieldOfView = 70 end end end })
 TabAim:Slider("視野角", { Flag = "kp_camfov", Min = 70, Max = 120, Default = 90, Callback = function(v) S.CamFov = v end })
-TabAim:Toggle("三人称の距離を変更", { Flag = "kp_camdist_on", Default = false, Callback = function(v) S.CamDistOn = v end })
+FEAT[#FEAT + 1] = TabAim:Toggle("三人称の距離を変更", { Flag = "kp_camdist_on", Default = false, Callback = function(v) S.CamDistOn = v if not v then pcall(function() LP.CameraMaxZoomDistance = 128 LP.CameraMinZoomDistance = 0.5 end) end end })
 TabAim:Slider("三人称の距離", { Flag = "kp_camdist", Min = 8, Max = 80, Default = 24, Callback = function(v) S.CamDist = v end })
 
 local TabSpecial = Window:Tab("特殊")
-TabSpecial:Toggle("メイスオーラ", { Flag = "kp_mace", Default = false, Desc = "メイス持ちで敵の真上から落下攻撃した瞬間に殴る", Callback = function(v) S.MaceAura = v end })
+FEAT[#FEAT + 1] = TabSpecial:Toggle("メイスオーラ", { Flag = "kp_mace", Default = false, Desc = "メイス持ちで敵の真上から落下攻撃した瞬間に殴る", Callback = function(v) S.MaceAura = v end })
 TabSpecial:Slider("メイスの最低落下速度", { Flag = "kp_mace_fall", Min = 5, Max = 60, Default = 18, Callback = function(v) S.MaceMinFall = v end })
-TabSpecial:Toggle("クリスタルオーラ", { Flag = "kp_crystal", Default = false, Desc = "敵の近くのエンドクリスタルを殴って起爆", Callback = function(v) S.CrystalAura = v end })
+FEAT[#FEAT + 1] = TabSpecial:Toggle("クリスタルオーラ", { Flag = "kp_crystal", Default = false, Desc = "敵の近くのエンドクリスタルを殴って起爆", Callback = function(v) S.CrystalAura = v end })
 TabSpecial:Slider("クリスタルの範囲", { Flag = "kp_crystal_range", Min = 8, Max = 30, Default = 18, Suffix = " studs", Callback = function(v) S.CrystalRange = v end })
-TabSpecial:Toggle("ウィンドオープナー", { Flag = "kp_wind", Default = false, Desc = "戦闘開始時にウィンドチャージで詰める", Callback = function(v) S.WindOpener = v end })
+FEAT[#FEAT + 1] = TabSpecial:Toggle("ウィンドオープナー", { Flag = "kp_wind", Default = false, Desc = "戦闘開始時にウィンドチャージで詰める", Callback = function(v) S.WindOpener = v end })
 TabSpecial:Paragraph("特殊タブはキット依存。メイスはメイス系、クリスタルはEnd Crystalsキットで真価を発揮する。")
 
 local TabAuto = Window:Tab("自動")
-TabAuto:Toggle("自動トーテム・金リンゴ", { Flag = "kp_autouse", Default = false, Callback = function(v) S.AutoUse = v end })
+FEAT[#FEAT + 1] = TabAuto:Toggle("自動トーテム・金リンゴ", { Flag = "kp_autouse", Default = false, Callback = function(v) S.AutoUse = v end })
 TabAuto:Slider("使う体力", { Flag = "kp_usehp", Min = 10, Max = 90, Default = 40, Suffix = " %以下", Callback = function(v) S.UseHp = v end })
-TabAuto:Toggle("自動パール脱出", { Flag = "kp_pearl", Default = false, Desc = "体力が減ったら敵と逆方向へ投げる", Callback = function(v) S.AutoPearl = v end })
+FEAT[#FEAT + 1] = TabAuto:Toggle("自動パール脱出", { Flag = "kp_pearl", Default = false, Desc = "体力が減ったら敵と逆方向へ投げる", Callback = function(v) S.AutoPearl = v end })
 TabAuto:Slider("パールを使う体力", { Flag = "kp_pearlhp", Min = 5, Max = 60, Default = 25, Suffix = " %以下", Callback = function(v) S.PearlHp = v end })
-TabAuto:Toggle("自動シールド持ち替え", { Flag = "kp_guard", Default = false, Callback = function(v) S.AutoGuard = v end })
+FEAT[#FEAT + 1] = TabAuto:Toggle("自動シールド持ち替え", { Flag = "kp_guard", Default = false, Callback = function(v) S.AutoGuard = v end })
 TabAuto:Section("キット")
 TabAuto:Dropdown("キット", { Flag = "kp_kit", Options = { "Sword", "Mace", "Mace & Spear", "Elytra & Rockets", "TNT", "End Crystals", "Archer", "Orbital Strike" }, Default = "Sword", Callback = function(v) S.KitName = v end })
 TabAuto:Button("このキットを選ぶ", function()
 	if clickKit(S.KitName) then OSAGE:Notify("キット選択: " .. S.KitName) else OSAGE:Notify("キットボタンが見つからない") end
 end)
-TabAuto:Toggle("出現時に自動でキット選択", { Flag = "kp_autokit", Default = false, Callback = function(v) S.AutoKit = v end })
+FEAT[#FEAT + 1] = TabAuto:Toggle("出現時に自動でキット選択", { Flag = "kp_autokit", Default = false, Callback = function(v) S.AutoKit = v end })
 
 local TabEsp = Window:Tab("ESP")
-TabEsp:Toggle("ESP", { Flag = "kp_esp", Default = false, Callback = function(v) S.Esp = v if not v then for p in pairs(espPool) do espHide(espPool[p]) end end end })
+FEAT[#FEAT + 1] = TabEsp:Toggle("ESP", { Flag = "kp_esp", Default = false, Callback = function(v) S.Esp = v if not v then for p in pairs(espPool) do espHide(espPool[p]) end end end })
 TabEsp:Toggle("ボックス", { Flag = "kp_esp_box", Default = true, Callback = function(v) S.EspBox = v end })
 TabEsp:Toggle("名前", { Flag = "kp_esp_name", Default = true, Callback = function(v) S.EspName = v end })
 TabEsp:Toggle("体力バー", { Flag = "kp_esp_hp", Default = true, Callback = function(v) S.EspHp = v end })
@@ -927,27 +1010,35 @@ TabEsp:Slider("最大距離", { Flag = "kp_esp_max", Min = 100, Max = 2000, Defa
 TabEsp:ColorPicker("敵の色", { Flag = "kp_esp_color", Default = Color3.fromRGB(255, 70, 70), Callback = function(v) S.EspColor = v end })
 
 local TabMove = Window:Tab("移動")
-TabMove:Toggle("速度変更", { Flag = "kp_speed_on", Default = false, Callback = function(v) S.SpeedOn = v end })
+FEAT[#FEAT + 1] = TabMove:Toggle("速度変更", { Flag = "kp_speed_on", Default = false, Callback = function(v) S.SpeedOn = v if not v then local _, h = myChar() if h then h.WalkSpeed = 16 end end end })
 TabMove:Slider("速度", { Flag = "kp_speed", Min = 16, Max = 80, Default = 24, Callback = function(v) S.SpeedVal = v end })
-TabMove:Toggle("ジャンプ力変更", { Flag = "kp_jump_on", Default = false, Callback = function(v) S.JumpOn = v end })
+FEAT[#FEAT + 1] = TabMove:Toggle("ジャンプ力変更", { Flag = "kp_jump_on", Default = false, Callback = function(v) S.JumpOn = v if not v then local _, h = myChar() if h then pcall(function() h.JumpPower = 50 end) pcall(function() h.JumpHeight = 7.2 end) end end end })
 TabMove:Slider("ジャンプ力", { Flag = "kp_jump", Min = 50, Max = 150, Default = 60, Callback = function(v) S.JumpVal = v end })
-TabMove:Toggle("無限ジャンプ", { Flag = "kp_infjump", Default = false, Desc = "ジャンプボタンの連打で空中でも跳べる", Callback = function(v) S.InfJump = v end })
-TabMove:Toggle("フライ", { Flag = "kp_fly", Default = false, Callback = function(v) S.Fly = v flySet(v) end })
+FEAT[#FEAT + 1] = TabMove:Toggle("無限ジャンプ", { Flag = "kp_infjump", Default = false, Desc = "ジャンプボタンの連打で空中でも跳べる", Callback = function(v) S.InfJump = v end })
+FEAT[#FEAT + 1] = TabMove:Toggle("フライ", { Flag = "kp_fly", Default = false, Callback = function(v) S.Fly = v flySet(v) end })
 TabMove:Slider("フライ速度", { Flag = "kp_fly_speed", Min = 10, Max = 200, Default = 50, Callback = function(v) S.FlySpeed = v end })
-TabMove:Toggle("ノックバック軽減", { Flag = "kp_antikb", Default = false, Callback = function(v) S.AntiKb = v end })
+FEAT[#FEAT + 1] = TabMove:Toggle("ノックバック軽減", { Flag = "kp_antikb", Default = false, Callback = function(v) S.AntiKb = v end })
 TabMove:Slider("軽減率", { Flag = "kp_antikb_val", Min = 10, Max = 100, Default = 50, Suffix = " %", Callback = function(v) S.AntiKbVal = v end })
-TabMove:Toggle("落下したら戻る", { Flag = "kp_antivoid", Default = false, Callback = function(v) S.AntiVoid = v end })
-TabMove:Toggle("自動ブリッジ", { Flag = "kp_bridge", Default = false, Desc = "ブロック系を持って移動中、下向きに自動設置", Callback = function(v) S.Bridge = v end })
-TabMove:Toggle("ノースロー", { Flag = "kp_noslow", Default = false, Desc = "アイテム使用や被弾で歩速が落ちないよう維持", Callback = function(v) S.NoSlow = v end })
-TabMove:Toggle("フライ中にロケット自動使用", { Flag = "kp_rocket", Default = false, Desc = "Elytraキット用。ロケット系アイテムを定期使用", Callback = function(v) S.AutoRocket = v end })
+FEAT[#FEAT + 1] = TabMove:Toggle("落下したら戻る", { Flag = "kp_antivoid", Default = false, Callback = function(v) S.AntiVoid = v end })
+FEAT[#FEAT + 1] = TabMove:Toggle("自動ブリッジ", { Flag = "kp_bridge", Default = false, Desc = "ブロック系を持って移動中、下向きに自動設置", Callback = function(v) S.Bridge = v end })
+FEAT[#FEAT + 1] = TabMove:Toggle("ノースロー", { Flag = "kp_noslow", Default = false, Desc = "アイテム使用や被弾で歩速が落ちないよう維持", Callback = function(v) S.NoSlow = v end })
+FEAT[#FEAT + 1] = TabMove:Toggle("フライ中にロケット自動使用", { Flag = "kp_rocket", Default = false, Desc = "Elytraキット用。ロケット系アイテムを定期使用", Callback = function(v) S.AutoRocket = v end })
 
 local TabOpt = Window:Tab("軽量化")
-TabOpt:Toggle("FPS最適化", { Flag = "kp_opt", Default = false, Desc = "影・水・パーティクルを切る。切ると元に戻す", Callback = function(v) S.Opt = v optSet(v) end })
+FEAT[#FEAT + 1] = TabOpt:Toggle("FPS最適化", { Flag = "kp_opt", Default = false, Desc = "切った物は全部記録して、OFFで完全に戻す", Callback = function(v) S.Opt = v optSet(v) end })
+TabOpt:Dropdown("最適化の強さ", { Flag = "kp_opt_level", Options = { "軽", "中", "強" }, Default = "中", Desc = "軽=影・水・エフェクト / 中=+デカール・影付け / 強=+テクスチャ・材質", Callback = function(v) S.OptLevel = v if S.Opt then optSet(true) end end })
+TabOpt:Dropdown("FPS上限", { Flag = "kp_fpscap", Options = { "無制限", "120", "60", "30" }, Default = "無制限", Desc = "executorが対応してる時だけ効く", Callback = function(v) S.FpsCap = v fpsCapApply() end })
+TabOpt:Button("メモリ掃除", function()
+	pcall(function() collectgarbage("collect") end)
+	botCache, crystalCache = {}, {}
+	OSAGE:Notify("掃除した")
+end)
+TabOpt:Paragraph("最適化は元の値を全部記録してから変えるので、OFFにすれば完全復元する。強は見た目が一番荒くなる代わりに一番軽い。")
 TabOpt:Button("全機能OFF", function()
-	S.Aura, S.Aim, S.Esp, S.Fly, S.Hitbox = false, false, false, false, false
-	flySet(false)
-	clearHitbox()
-	optSet(false)
+	for _, t in ipairs(FEAT) do
+		pcall(function() t:Set(false) end)
+	end
+	S.Target = nil
 	OSAGE:Notify("全機能OFF")
 end)
 
