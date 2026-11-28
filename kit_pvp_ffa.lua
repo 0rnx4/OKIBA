@@ -366,6 +366,7 @@ end
 local lastAttack = 0
 local auraWaitStart = 0
 local lastWind, windTarget = 0, nil
+local lastChainTarget = nil
 local lastChase = 0
 local swingTgt, swingHp, swingCount, swingCheck = nil, 0, 0, 0
 local waitTarget = nil
