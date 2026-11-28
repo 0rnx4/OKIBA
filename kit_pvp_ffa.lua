@@ -60,8 +60,8 @@ genv.__KITPVP = S
 
 local function loadOsage()
 	local urls = {
-		"https://raw.githubusercontent.com/0rnx4/OSAGE-UI/main/main.lua",
 		"https://raw.githubusercontent.com/0rnx4/OSAGE-UI/main/standalone.lua",
+		"https://raw.githubusercontent.com/0rnx4/OSAGE-UI/main/main.lua",
 	}
 	for _, u in ipairs(urls) do
 		local ok, lib = pcall(function()
@@ -78,7 +78,7 @@ local function loadOsage()
 end
 
 local OSAGE = loadOsage()
-if not OSAGE then return end
+local FALLBACK = not OSAGE
 
 local conns = {}
 local function conn(sig, fn)
@@ -1088,6 +1088,114 @@ local function fpsCapApply()
 end
 
 local FEAT = {}
+local fbGui = nil
+local function buildFallbackUI()
+	local pg = LP:FindFirstChildOfClass("PlayerGui")
+	if not pg then return end
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "KitPvPMin"
+	gui.ResetOnSpawn = false
+	gui.Parent = pg
+	fbGui = gui
+	local frame = Instance.new("Frame")
+	frame.Size = UDim2.new(0, 210, 0, 452)
+	frame.Position = UDim2.new(0, 12, 0.5, -226)
+	frame.BackgroundColor3 = Color3.fromRGB(14, 14, 16)
+	frame.BorderSizePixel = 0
+	frame.Active = true
+	frame.Parent = gui
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, 0, 0, 30)
+	title.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
+	title.BorderSizePixel = 0
+	title.Text = "Kit PVP 簡易UI"
+	title.TextColor3 = Color3.fromRGB(255, 255, 255)
+	title.Font = Enum.Font.BuilderSansBold
+	title.TextSize = 14
+	title.Parent = frame
+	pcall(function()
+		local dragging, dragStart, frameStart = false, nil, nil
+		title.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+				dragging, dragStart, frameStart = true, input.Position, frame.Position
+			end
+		end)
+		title.InputEnded:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+		end)
+		title.InputChanged:Connect(function(input)
+			if dragging and (input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseMovement) then
+				local d = input.Position - dragStart
+				frame.Position = UDim2.new(frameStart.X.Scale, frameStart.X.Offset + d.X, frameStart.Y.Scale, frameStart.Y.Offset + d.Y)
+			end
+		end)
+	end)
+	local renders = {}
+	local y = 36
+	local function baseBtn()
+		local b = Instance.new("TextButton")
+		b.Size = UDim2.new(1, -12, 0, 30)
+		b.Position = UDim2.new(0, 6, 0, y)
+		y += 34
+		b.BackgroundColor3 = Color3.fromRGB(30, 30, 34)
+		b.BorderSizePixel = 0
+		b.TextColor3 = Color3.fromRGB(255, 255, 255)
+		b.Font = Enum.Font.BuilderSansBold
+		b.TextSize = 13
+		b.Parent = frame
+		return b
+	end
+	local function row(label, get, set)
+		local b = baseBtn()
+		local function render() b.Text = label .. (get() and " : ON" or " : OFF") end
+		render()
+		renders[#renders + 1] = render
+		b.Activated:Connect(function() set(not get()) render() end)
+	end
+	row("キルオーラ", function() return S.Aura end, function(v) S.Aura = v end)
+	row("高速殴り", function() return S.FastHit end, function(v) S.FastHit = v end)
+	do
+		local b = baseBtn()
+		local modes = { "ヒットボックス", "テレポート", "なし" }
+		local function render() b.Text = "リーチ : " .. S.ReachMode end
+		render()
+		renders[#renders + 1] = render
+		b.Activated:Connect(function()
+			local idx = 1
+			for i, m in ipairs(modes) do if m == S.ReachMode then idx = i end end
+			S.ReachMode = modes[(idx % #modes) + 1]
+			if S.ReachMode ~= "ヒットボックス" then reachRestore() end
+			render()
+		end)
+	end
+	row("ヒットボックス", function() return S.Hitbox end, function(v) S.Hitbox = v if not v then clearHitbox() end end)
+	row("ESP", function() return S.Esp end, function(v) S.Esp = v end)
+	row("エイム", function() return S.Aim end, function(v) S.Aim = v end)
+	row("フライ", function() return S.Fly end, function(v) S.Fly = v flySet(v) end)
+	row("スピード", function() return S.SpeedOn end, function(v) S.SpeedOn = v end)
+	row("自動トーテム・リンゴ", function() return S.AutoUse end, function(v) S.AutoUse = v end)
+	row("最適化", function() return S.Opt end, function(v) S.Opt = v optSet(v) end)
+	do
+		local b = baseBtn()
+		b.Text = "全機能OFF"
+		b.Activated:Connect(function()
+			S.Aura, S.FastHit, S.Hitbox, S.Esp, S.Aim, S.SpeedOn, S.AutoUse, S.Opt = false, false, false, false, false, false, false, false
+			S.Fly = false
+			flySet(false)
+			optSet(false)
+			clearHitbox()
+			reachRestore()
+			for _, r in ipairs(renders) do r() end
+		end)
+	end
+	do
+		local b = baseBtn()
+		b.Text = "終了"
+		b.Activated:Connect(function() S.Unload() end)
+	end
+end
+
+if not FALLBACK then
 local Window = OSAGE:CreateWindow({ Title = "Kit PVP FFA", Subtitle = "OSAGE UI", ToggleKey = "RightShift" })
 
 local TabCombat = Window:Tab("戦闘")
@@ -1222,6 +1330,9 @@ TabSys:Button("サーバー移動", function()
 	if not ok then OSAGE:Notify("空きサーバーが見つからない") end
 end)
 TabSys:Button("アンロード", { DoubleClick = true, Callback = function() S.Unload() end })
+else
+	buildFallbackUI()
+end
 
 conn(UIS.JumpRequest, function()
 	if not S.Running or not S.InfJump then return end
@@ -1283,7 +1394,8 @@ function S.Unload()
 	optSet(false)
 	for p in pairs(espPool) do espRemove(p) end
 	if fovCircle then pcall(function() fovCircle:Remove() end) fovCircle = nil end
+	if fbGui then pcall(function() fbGui:Destroy() end) fbGui = nil end
 	pcall(function() OSAGE:Unload() end)
 end
 
-OSAGE:Notify("Kit PVP FFA 読み込み完了")
+if OSAGE then OSAGE:Notify("Kit PVP FFA 読み込み完了") end
