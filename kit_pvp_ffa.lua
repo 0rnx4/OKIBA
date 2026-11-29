@@ -61,7 +61,9 @@ genv.__KITPVP = S
 local function loadOsage()
 	local urls = {
 		"https://raw.githubusercontent.com/0rnx4/OSAGE-UI/main/standalone.lua",
+		"https://cdn.jsdelivr.net/gh/0rnx4/OSAGE-UI@main/standalone.lua",
 		"https://raw.githubusercontent.com/0rnx4/OSAGE-UI/main/main.lua",
+		"https://cdn.jsdelivr.net/gh/0rnx4/OSAGE-UI@main/main.lua",
 	}
 	for _, u in ipairs(urls) do
 		local ok, lib = pcall(function()
@@ -1190,7 +1192,10 @@ local FEAT = {}
 local fbGui = nil
 local function buildFallbackUI()
 	local pg = LP:FindFirstChildOfClass("PlayerGui")
-	if not pg then return end
+	if not pg then
+		task.delay(2, function() if S.Running and not fbGui then buildFallbackUI() end end)
+		return
+	end
 	local gui = Instance.new("ScreenGui")
 	gui.Name = "KitPvPMin"
 	gui.ResetOnSpawn = false
@@ -1229,19 +1234,28 @@ local function buildFallbackUI()
 			end
 		end)
 	end)
+	local list = Instance.new("ScrollingFrame")
+	list.Size = UDim2.new(1, 0, 1, -32)
+	list.Position = UDim2.new(0, 0, 0, 32)
+	list.BackgroundTransparency = 1
+	list.BorderSizePixel = 0
+	list.ScrollBarThickness = 3
+	list.CanvasSize = UDim2.new(0, 0, 0, 0)
+	list.Parent = frame
 	local renders = {}
-	local y = 36
+	local y = 4
 	local function baseBtn()
 		local b = Instance.new("TextButton")
 		b.Size = UDim2.new(1, -12, 0, 30)
 		b.Position = UDim2.new(0, 6, 0, y)
 		y += 34
+		list.CanvasSize = UDim2.new(0, 0, 0, y)
 		b.BackgroundColor3 = Color3.fromRGB(30, 30, 34)
 		b.BorderSizePixel = 0
 		b.TextColor3 = Color3.fromRGB(255, 255, 255)
 		b.Font = Enum.Font.BuilderSansBold
 		b.TextSize = 13
-		b.Parent = frame
+		b.Parent = list
 		return b
 	end
 	local function row(label, get, set)
@@ -1253,6 +1267,18 @@ local function buildFallbackUI()
 	end
 	row("キルオーラ", function() return S.Aura end, function(v) S.Aura = v end)
 	row("高速殴り", function() return S.FastHit end, function(v) S.FastHit = v end)
+	row("レイジ", function() return S.Rage end, function(v) S.Rage = v end)
+	row("チェイン", function() return S.Chain end, function(v) S.Chain = v end)
+	row("ボットも対象", function() return S.Bots end, function(v) S.Bots = v end)
+	row("メイスオーラ", function() return S.MaceAura end, function(v) S.MaceAura = v end)
+	row("メイススワップ", function() return S.MaceSwap end, function(v) S.MaceSwap = v end)
+	row("クリスタル", function() return S.CrystalAura end, function(v) S.CrystalAura = v end)
+	row("ウィンド", function() return S.WindOpener end, function(v) S.WindOpener = v end)
+	row("ロケット", function() return S.AutoRocket end, function(v) S.AutoRocket = v end)
+	row("トリガー", function() return S.Trigger end, function(v) S.Trigger = v end)
+	row("ノックバック軽減", function() return S.AntiKb end, function(v) S.AntiKb = v end)
+	row("ジャンプリセット", function() return S.JumpReset end, function(v) S.JumpReset = v end)
+	row("無限ジャンプ", function() return S.InfJump end, function(v) S.InfJump = v end)
 	do
 		local b = baseBtn()
 		local modes = { "ヒットボックス", "テレポート", "なし" }
@@ -1279,6 +1305,7 @@ local function buildFallbackUI()
 		b.Text = "全機能OFF"
 		b.Activated:Connect(function()
 			S.Aura, S.FastHit, S.Hitbox, S.Esp, S.Aim, S.SpeedOn, S.AutoUse, S.Opt = false, false, false, false, false, false, false, false
+			S.Rage, S.Chain, S.Bots, S.MaceAura, S.CrystalAura, S.WindOpener, S.AutoRocket, S.Trigger, S.AntiKb, S.JumpReset, S.InfJump = false, false, false, false, false, false, false, false, false, false, false
 			S.Fly = false
 			flySet(false)
 			optSet(false)
@@ -1294,7 +1321,7 @@ local function buildFallbackUI()
 	end
 end
 
-if not FALLBACK then
+local function buildOsageUI()
 local Window = OSAGE:CreateWindow({ Title = "Kit PVP FFA", Subtitle = "OSAGE UI", ToggleKey = "RightShift" })
 
 local TabCombat = Window:Tab("戦闘")
@@ -1434,9 +1461,11 @@ TabSys:Button("サーバー移動", function()
 	if not ok then OSAGE:Notify("空きサーバーが見つからない") end
 end)
 TabSys:Button("アンロード", { DoubleClick = true, Callback = function() S.Unload() end })
-else
-	buildFallbackUI()
 end
+
+local uiOk = false
+if not FALLBACK then uiOk = pcall(buildOsageUI) end
+if not uiOk then buildFallbackUI() end
 
 conn(UIS.JumpRequest, function()
 	if not S.Running or not S.InfJump then return end
@@ -1503,4 +1532,4 @@ function S.Unload()
 	pcall(function() OSAGE:Unload() end)
 end
 
-if OSAGE then OSAGE:Notify("Kit PVP FFA 読み込み完了") end
+if OSAGE then pcall(function() OSAGE:Notify("Kit PVP FFA 読み込み完了") end) end
