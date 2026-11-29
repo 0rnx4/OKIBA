@@ -89,21 +89,43 @@ local function conn(sig, fn)
 	return c
 end
 
+local function rootOf(char, hum)
+	if hum then
+		local ok, rp = pcall(function() return hum.RootPart end)
+		if ok and rp then return rp end
+	end
+	local rp = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("RootPart")
+	if rp then return rp end
+	for _, ch in ipairs(char:GetChildren()) do
+		if ch:IsA("BasePart") and string.find(string.lower(ch.Name), "root", 1, true) then return ch end
+	end
+	return nil
+end
+
+local function spawnProtected(char)
+	for _, ch in ipairs(char:GetChildren()) do
+		if ch:IsA("Highlight") and string.find(string.lower(ch.Name), "spawn", 1, true) then return true end
+	end
+	local ok, v = pcall(function() return char:GetAttribute("ProtectedUntil") end)
+	if ok and type(v) == "number" and v > os.time() then return true end
+	return false
+end
+
 local function myChar()
 	local c = LP.Character
 	if not c then return nil, nil, nil end
 	local hum = c:FindFirstChildOfClass("Humanoid")
-	local hrp = c:FindFirstChild("HumanoidRootPart")
+	local hrp = hum and rootOf(c, hum) or c:FindFirstChild("HumanoidRootPart")
 	return c, hum, hrp
 end
 
 local function alive(p)
 	if not p or p == LP or not p.Character then return nil end
 	local hum = p.Character:FindFirstChildOfClass("Humanoid")
-	local hrp = p.Character:FindFirstChild("HumanoidRootPart")
-	if not hum or not hrp or hum.Health <= 0 then return nil end
-	local ff = p.Character:FindFirstChildOfClass("ForceField")
-	if ff then return nil end
+	if not hum or hum.Health <= 0 then return nil end
+	local hrp = rootOf(p.Character, hum)
+	if not hrp then return nil end
+	if spawnProtected(p.Character) then return nil end
 	return hum, hrp
 end
 
@@ -255,23 +277,30 @@ local function hasBounty(p)
 	return false
 end
 
-local function losClear(fromPos, toPos)
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+local function losClear(fromPos, toPos, targetChar)
 	if not S.WallCheck then return true end
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
 	local excl = {}
 	local c = LP.Character
 	if c then excl[#excl + 1] = c end
-	params.FilterDescendantsInstances = excl
+	if targetChar then excl[#excl + 1] = targetChar end
+	rayParams.FilterDescendantsInstances = excl
 	local dir = toPos - fromPos
 	if dir.Magnitude < 0.1 then return true end
-	local hit = Workspace:Raycast(fromPos, dir, params)
+	local hit = Workspace:Raycast(fromPos, dir, rayParams)
 	if not hit then return true end
-	return hit.Distance >= dir.Magnitude - 2.5
+	if hit.Distance >= dir.Magnitude - 1.5 then return true end
+	local up = Vector3.new(0, 1.4, 0)
+	local dir2 = (toPos + up) - (fromPos + up)
+	local hit2 = Workspace:Raycast(fromPos + up, dir2, rayParams)
+	if not hit2 then return true end
+	return hit2.Distance >= dir2.Magnitude - 1.5
 end
 
 local function scoreTarget(mode, cam, hum, hrp, d, myPos)
-	if not losClear(myPos, hrp.Position) then return math.huge end
+	if not losClear(myPos, hrp.Position, hrp.Parent) then return math.huge end
 	local score
 	if mode == "体力低い順" then
 		score = hum.Health + d * 0.01
@@ -296,8 +325,10 @@ local function targetParts(t)
 	end
 	if typeof(t) == "Instance" and t:IsA("Model") then
 		local hum = t:FindFirstChildOfClass("Humanoid")
-		local hrp = t:FindFirstChild("HumanoidRootPart")
-		if hum and hrp and hum.Health > 0 then return hum, hrp end
+		if hum and hum.Health > 0 then
+			local hrp = rootOf(t, hum)
+			if hrp then return hum, hrp end
+		end
 	end
 	return nil, nil
 end
@@ -386,8 +417,6 @@ local lastChase = 0
 local swingTgt, swingHp, swingCount, swingCheck = nil, 0, 0, 0
 local waitTarget = nil
 local sizeStore = {}
-local rayParams = RaycastParams.new()
-rayParams.FilterType = Enum.RaycastFilterType.Exclude
 local toolCache, toolCacheAt = nil, 0
 local function getWeapon(char, now)
 	if toolCache and toolCache.Parent == char and (now - toolCacheAt) < 0.35 then return toolCache end
