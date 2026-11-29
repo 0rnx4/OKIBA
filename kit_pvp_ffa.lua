@@ -301,6 +301,28 @@ local function targetParts(t)
 end
 
 local botCache, botScanAt = {}, 0
+local function scanBots(now)
+	if now - botScanAt > 1.5 then
+		botScanAt = now
+		botCache = {}
+		for _, m in ipairs(Workspace:GetChildren()) do
+			if m:IsA("Model") and m ~= LP.Character then
+				local hum = m:FindFirstChildOfClass("Humanoid")
+				local hrp = m:FindFirstChild("HumanoidRootPart")
+				local isPlayerChar = false
+				if hum and hrp then
+					for _, p in ipairs(Players:GetPlayers()) do
+						if p.Character == m then isPlayerChar = true break end
+					end
+				end
+				if hum and hrp and not isPlayerChar then
+					botCache[#botCache + 1] = m
+				end
+			end
+		end
+	end
+end
+
 local tcCache = { at = 0, key = "", val = nil }
 local function pickTarget(range, mode)
 	local _, _, myHrp = myChar()
@@ -328,26 +350,7 @@ local function pickTarget(range, mode)
 		return best
 	end
 	if S.Bots then
-		local now = os.clock()
-		if now - botScanAt > 1.5 then
-			botScanAt = now
-			botCache = {}
-			for _, m in ipairs(Workspace:GetChildren()) do
-				if m:IsA("Model") and m ~= LP.Character then
-					local hum = m:FindFirstChildOfClass("Humanoid")
-					local hrp = m:FindFirstChild("HumanoidRootPart")
-					local isPlayerChar = false
-					if hum and hrp then
-						for _, p in ipairs(Players:GetPlayers()) do
-							if p.Character == m then isPlayerChar = true break end
-						end
-					end
-					if hum and hrp and not isPlayerChar then
-						botCache[#botCache + 1] = m
-					end
-				end
-			end
-		end
+		scanBots(os.clock())
 		for _, m in ipairs(botCache) do
 			local hum, hrp = targetParts(m)
 			if hum and hrp then
@@ -442,6 +445,7 @@ local function auraStep(now)
 	if not S.Aura then return end
 	local char, hum, myHrp = myChar()
 	if not char or not hum or not myHrp or hum.Health <= 0 then return end
+	if S.MaceAura and myHrp.AssemblyLinearVelocity.Y < -12 then return end
 	local pickRange = (S.Chase and S.ChaseRange) or S.AuraRange
 	local target = (S.Target and targetParts(S.Target) and S.Target) or pickTarget(pickRange, S.AuraMode)
 	if S.Chain and target and target == lastChainTarget then
@@ -666,6 +670,7 @@ local lastTrigger = 0
 local function triggerStep(now)
 	if not S.Trigger then return end
 	if (now - lastTrigger) < 0.25 then return end
+	if (now - lastAttack) < 0.2 then return end
 	local char, hum, myHrp = myChar()
 	if not char or not hum or not myHrp or hum.Health <= 0 then return end
 	local cam = Workspace.CurrentCamera
@@ -691,6 +696,7 @@ local function triggerStep(now)
 	myHrp.CFrame = CFrame.lookAt(myHrp.Position, look)
 	swingTool(tool)
 	lastTrigger = now
+	lastAttack = now
 end
 
 local function rocketStep(now)
@@ -810,34 +816,17 @@ local function espRemove(p)
 	end
 end
 
-local function espStep()
+local function espDrawOne(e, charM, hum, hrp, dispName)
 	local cam = Workspace.CurrentCamera
 	if not cam then return end
-	if fovCircle then
-		if S.Aim and S.FovCircle then
-			fovCircle.Visible = true
-			fovCircle.Radius = S.AimFov
-			fovCircle.Position = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
-		else
-			fovCircle.Visible = false
-		end
-	end
-	if not hasDrawing then return end
-	for _, p in ipairs(Players:GetPlayers()) do
-		if p == LP then continue end
-		local e = espEntry(p)
-		if not e then continue end
-		local hum, hrp = nil, nil
-		if S.Esp then hum, hrp = alive(p) end
-		if not hum or not hrp then espHide(e) continue end
 		local dist = (hrp.Position - cam.CFrame.Position).Magnitude
-		if dist > S.EspMax then espHide(e) continue end
-		local head = p.Character:FindFirstChild("Head")
+		if dist > S.EspMax then espHide(e) return end
+		local head = charM:FindFirstChild("Head")
 		local topPos = head and (head.Position + Vector3.new(0, 0.7, 0)) or (hrp.Position + Vector3.new(0, 2.6, 0))
 		local botPos = hrp.Position - Vector3.new(0, 3, 0)
 		local top, onTop = cam:WorldToViewportPoint(topPos)
 		local bot, onBot = cam:WorldToViewportPoint(botPos)
-		if not onTop and not onBot then espHide(e) continue end
+		if not onTop and not onBot then espHide(e) return end
 		local h = math.abs(top.Y - bot.Y)
 		local w = h * 0.55
 		local x, y = top.X - w / 2, top.Y
@@ -863,7 +852,7 @@ local function espStep()
 		end
 		if S.EspName and e.Name then
 			e.Name.Visible = true
-			local txt = p.DisplayName
+			local txt = dispName
 			if S.EspDist then txt = txt .. " [" .. math.floor(dist) .. "]" end
 			e.Name.Text = txt
 			e.Name.Position = Vector2.new(top.X, y - 16)
@@ -882,6 +871,43 @@ local function espStep()
 			e.Tracer.To = Vector2.new(bot.X, bot.Y)
 			e.Tracer.Color = col
 		elseif e.Tracer then e.Tracer.Visible = false end
+end
+
+local function espStep()
+	local cam = Workspace.CurrentCamera
+	if not cam then return end
+	if fovCircle then
+		if S.Aim and S.FovCircle then
+			fovCircle.Visible = true
+			fovCircle.Radius = S.AimFov
+			fovCircle.Position = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
+		else
+			fovCircle.Visible = false
+		end
+	end
+	if not hasDrawing then return end
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p == LP then continue end
+		local e = espEntry(p)
+		if not e then continue end
+		local hum, hrp = nil, nil
+		if S.Esp then hum, hrp = alive(p) end
+		if not hum or not hrp then espHide(e) continue end
+		espDrawOne(e, p.Character, hum, hrp, p.DisplayName)
+	end
+	if S.Esp and S.Bots and hasDrawing then
+		scanBots(os.clock())
+		for _, m in ipairs(botCache) do
+			local e = espEntry(m)
+			if e then
+				local hum, hrp = targetParts(m)
+				if hum and hrp then
+					espDrawOne(e, m, hum, hrp, m.Name)
+				else
+					espHide(e)
+				end
+			end
+		end
 	end
 end
 
