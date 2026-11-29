@@ -13,6 +13,9 @@ end
 
 local P = { Running = true, Lines = {}, RemoteLog = {}, RemoteCount = {}, InputLog = {}, SpyOn = false }
 genv.__AEGIS_PROBE = P
+local panelBig = false
+local PANEL_SMALL = UDim2.new(0.42, 0, 0.5, 0)
+local PANEL_BIG = UDim2.new(0.6, 0, 0.66, 0)
 
 local function add(fmt, ...)
 	local ok, line = pcall(string.format, fmt, ...)
@@ -199,6 +202,11 @@ local function buildReport()
 	return table.concat(parts, "\n\n")
 end
 P.BuildReport = buildReport
+P.PanelBig = function() return panelBig end
+local sizeBtnRef = nil
+P.TogglePanelSize = function()
+	if sizeBtnRef then sizeBtnRef.Activated:Fire() end
+end
 
 local oldNamecall = nil
 local spyHooked = false
@@ -321,7 +329,7 @@ local function setBody(txt)
 	pcall(function() if scrollFrame and scrollFrame.AbsoluteSize.X > 40 then w = scrollFrame.AbsoluteSize.X - 16 end end)
 	local h = 4200
 	local ok, sz = pcall(function()
-		return game:GetService("TextService"):GetTextSize(txt, 13, Enum.Font.Code, Vector2.new(w, 100000))
+		return game:GetService("TextService"):GetTextSize(txt, 12, Enum.Font.Code, Vector2.new(w, 100000))
 	end)
 	if ok and sz then h = sz.Y + 24 end
 	bodyLabel.Size = UDim2.new(1, -6, 0, h)
@@ -344,8 +352,8 @@ local function buildPanel()
 	gui.ResetOnSpawn = false
 	gui.DisplayOrder = 999
 	local frame = Instance.new("Frame")
-	frame.Size = UDim2.new(0.94, 0, 0.92, 0)
-	frame.Position = UDim2.new(0.03, 0, 0.04, 0)
+	frame.Size = PANEL_SMALL
+	frame.Position = UDim2.new(0.02, 0, 0.05, 0)
 	frame.BackgroundColor3 = Color3.fromRGB(12, 12, 16)
 	frame.BackgroundTransparency = 0.05
 	frame.Active = true
@@ -353,35 +361,51 @@ local function buildPanel()
 	frame.Parent = gui
 	local title = Instance.new("TextLabel")
 	title.Text = "AEGIS 丸裸プローブ（ドラッグで移動）"
-	title.Size = UDim2.new(1, 0, 0, 34)
+	title.Size = UDim2.new(1, -30, 0, 22)
 	title.BackgroundTransparency = 1
 	title.TextColor3 = Color3.fromRGB(255, 255, 255)
-	title.TextSize = 17
+	title.TextSize = 13
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.Position = UDim2.new(0, 6, 0, 0)
 	title.Parent = frame
+	local sizeBtn = Instance.new("TextButton")
+	sizeBtn.Text = "＋"
+	sizeBtn.Size = UDim2.new(0, 26, 0, 22)
+	sizeBtn.Position = UDim2.new(1, -28, 0, 0)
+	sizeBtn.BackgroundColor3 = Color3.fromRGB(44, 44, 62)
+	sizeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	sizeBtn.TextSize = 14
+	sizeBtn.Parent = frame
+	sizeBtnRef = sizeBtn
+	sizeBtn.Activated:Connect(function()
+		panelBig = not panelBig
+		frame.Size = panelBig and PANEL_BIG or PANEL_SMALL
+		sizeBtn.Text = panelBig and "－" or "＋"
+	end)
 	spyLabel = Instance.new("TextLabel")
 	spyLabel.Text = "スパイ: OFF（ONにして撃つとリモートが見える）"
-	spyLabel.Size = UDim2.new(1, -12, 0, 22)
-	spyLabel.Position = UDim2.new(0, 6, 0, 34)
+	spyLabel.Size = UDim2.new(1, -12, 0, 16)
+	spyLabel.Position = UDim2.new(0, 6, 0, 22)
 	spyLabel.BackgroundTransparency = 1
 	spyLabel.TextColor3 = Color3.fromRGB(255, 210, 120)
-	spyLabel.TextSize = 13
+	spyLabel.TextSize = 11
 	spyLabel.TextXAlignment = Enum.TextXAlignment.Left
 	spyLabel.Parent = frame
 	local tabNames = { "基本", "キャラ", "武器", "保管庫", "ボタン", "他" }
 	for i, name in ipairs(tabNames) do
 		local tb = Instance.new("TextButton")
 		tb.Text = name
-		tb.Size = UDim2.new(1 / #tabNames, -4, 0, 36)
-		tb.Position = UDim2.new((i - 1) / #tabNames, 2, 0, 58)
+		tb.Size = UDim2.new(1 / #tabNames, -4, 0, 26)
+		tb.Position = UDim2.new((i - 1) / #tabNames, 2, 0, 40)
 		tb.BackgroundColor3 = Color3.fromRGB(44, 44, 62)
 		tb.TextColor3 = Color3.fromRGB(255, 255, 255)
-		tb.TextSize = 14
+		tb.TextSize = 13
 		tb.Parent = frame
 		tb.Activated:Connect(function() showSection(name) end)
 	end
 	scrollFrame = Instance.new("ScrollingFrame")
-	scrollFrame.Size = UDim2.new(1, -10, 1, -196)
-	scrollFrame.Position = UDim2.new(0, 5, 0, 98)
+	scrollFrame.Size = UDim2.new(1, -10, 1, -136)
+	scrollFrame.Position = UDim2.new(0, 5, 0, 68)
 	scrollFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 26)
 	scrollFrame.CanvasSize = UDim2.new(0, 0, 0, 4200)
 	scrollFrame.ScrollBarThickness = 8
@@ -390,7 +414,7 @@ local function buildPanel()
 	bodyLabel.Size = UDim2.new(1, -6, 0, 4200)
 	bodyLabel.BackgroundTransparency = 1
 	bodyLabel.TextColor3 = Color3.fromRGB(225, 225, 225)
-	bodyLabel.TextSize = 13
+	bodyLabel.TextSize = 12
 	pcall(function() bodyLabel.Font = Enum.Font.Code end)
 	bodyLabel.TextXAlignment = Enum.TextXAlignment.Left
 	bodyLabel.TextYAlignment = Enum.TextYAlignment.Top
@@ -399,11 +423,11 @@ local function buildPanel()
 	local function mkBtn(txt, col, row, ncols, cb)
 		local b = Instance.new("TextButton")
 		b.Text = txt
-		b.Size = UDim2.new(1 / ncols, -6, 0, 42)
-		b.Position = UDim2.new((col - 1) / ncols, 3, 1, row == 1 and -92 or -46)
+		b.Size = UDim2.new(1 / ncols, -6, 0, 30)
+		b.Position = UDim2.new((col - 1) / ncols, 3, 1, row == 1 and -66 or -34)
 		b.BackgroundColor3 = Color3.fromRGB(40, 40, 58)
 		b.TextColor3 = Color3.fromRGB(255, 255, 255)
-		b.TextSize = 14
+		b.TextSize = 13
 		b.Parent = frame
 		b.Activated:Connect(cb)
 		return b
@@ -435,11 +459,11 @@ local function buildPanel()
 	local reopen = Instance.new("TextButton")
 	reopen.Name = "ReopenBtn"
 	reopen.Text = "探"
-	reopen.Size = UDim2.new(0, 52, 0, 52)
+	reopen.Size = UDim2.new(0, 40, 0, 40)
 	reopen.Position = UDim2.new(0, 8, 0, 76)
 	reopen.BackgroundColor3 = Color3.fromRGB(40, 40, 58)
 	reopen.TextColor3 = Color3.fromRGB(255, 255, 255)
-	reopen.TextSize = 20
+	reopen.TextSize = 16
 	reopen.Visible = false
 	reopen.Parent = gui
 	reopen.Activated:Connect(function()
@@ -448,6 +472,7 @@ local function buildPanel()
 	end)
 	gui.Parent = pg
 	refreshPanel()
+	P.PanelBuilt = true
 end
 pcall(buildPanel)
 
