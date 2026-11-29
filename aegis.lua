@@ -22,7 +22,7 @@ end
 
 local S = {
 	Running = true,
-	Aim = false, AimFov = 170, AimSmooth = 16, AimPart = "頭", AimPred = 10, AimMode = "ホールド",
+	AimFov = 170, AimPart = "頭", AimPred = 10,
 	TeamCheck = true, WallCheck = true, FovCircle = true, TargetPriority = "画面中央",
 	Silent = false, SilentHit = 100,
 	Trigger = false, TriggerDelay = 60, TriggerRange = 800,
@@ -291,15 +291,6 @@ local function fireOnce()
 end
 
 local firing = false
-local aimHeld = false
-local aimToggleOn = false
-
-local function aimActive()
-	if not S.Aim then return false end
-	if S.AimMode == "常時" then return true end
-	if S.AimMode == "トグル" then return aimToggleOn end
-	return aimHeld
-end
 
 local cache = { list = {}, at = 0, hp = {} }
 local hitmarkUntil = 0
@@ -470,16 +461,15 @@ local function aimStep()
 	drawOverlays()
 	ensureFov()
 	if fovCircle then
-		local vis = S.Aim and S.FovCircle
-		fovCircle.Visible = vis
-		if vis then
+		fovCircle.Visible = S.FovCircle
+		if S.FovCircle then
 			local vp = cam.ViewportSize
 			fovCircle.Position = Vector2.new(vp.X / 2, vp.Y / 2)
 			fovCircle.Radius = S.AimFov
 			fovCircle.NumSides = 48
 			fovCircle.Thickness = 1
 			fovCircle.Filled = false
-			if not aimActive() then
+			if not S.Silent then
 				fovCircle.Color = Color3.fromRGB(150, 150, 150)
 			elseif S.Locked then
 				fovCircle.Color = Color3.fromRGB(255, 60, 60)
@@ -506,15 +496,11 @@ local function aimStep()
 	if S.CamFovOn then
 		if math.abs(cam.FieldOfView - S.CamFov) > 0.5 then cam.FieldOfView = S.CamFov end
 	end
-	if not aimActive() then
-		if S.Locked and not S.Silent then S.Locked = nil end
+	if not S.Silent then
+		S.Locked = nil
 		return
 	end
 	local p, part = pickTarget()
-	if S.Locked and S.Locked ~= p then
-		local lh, _ = alive(S.Locked)
-		if not lh then S.Locked = nil end
-	end
 	if p and part then
 		S.Locked = p
 		S.Target = p
@@ -525,15 +511,8 @@ local function aimStep()
 				fireOnce()
 			end
 		end
-		if not S.Silent then
-			local hum = p.Character and p.Character:FindFirstChildOfClass("Humanoid")
-			local pos = predictedPos(part, hum)
-			local goal = CFrame.lookAt(cam.CFrame.Position, pos)
-			local a = math.clamp(S.AimSmooth / 60, 0.03, 1)
-			cam.CFrame = cam.CFrame:Lerp(goal, a)
-		end
 	else
-		if not S.Silent then S.Locked = nil end
+		S.Locked = nil
 	end
 end
 
@@ -664,7 +643,7 @@ local lastCamCF = nil
 local function noRecoilCamStep()
 	local cam = Workspace.CurrentCamera
 	if not cam then return end
-	if S.NoRecoil and firing and not aimActive() then
+	if S.NoRecoil and firing then
 		if lastCamCF then
 			local cur = cam.CFrame
 			local lx, ly, lz = lastCamCF.LookVector.X, lastCamCF.LookVector.Y, lastCamCF.LookVector.Z
@@ -1048,7 +1027,7 @@ local function optSet(on)
 end
 
 local CFG_KEYS = {
-	"Aim", "AimFov", "AimSmooth", "AimPart", "AimPred", "AimMode", "TeamCheck", "WallCheck", "FovCircle", "TargetPriority",
+	"AimFov", "AimPart", "AimPred", "TeamCheck", "WallCheck", "FovCircle", "TargetPriority",
 	"Silent", "SilentHit", "Trigger", "TriggerDelay", "TriggerRange", "Rapid", "RapidRate", "NoRecoil", "NoSpread",
 	"Hitbox", "HitboxSize", "HitboxPart", "Knife", "KnifeRange", "AutoFire", "Hitmark",
 	"Esp", "EspName", "EspHp", "EspDist", "EspWeapon", "EspDot", "EspArrow", "EspMax", "EspThick",
@@ -1090,7 +1069,7 @@ local function fpsCapApply()
 	if v then pcall(function() setfpscap(v) end) end
 end
 
-local touchGui, aimBtn, upBtn, downBtn = nil, nil, nil, nil
+local touchGui, upBtn, downBtn = nil, nil, nil
 local function buildTouch()
 	local pg = LP:FindFirstChildOfClass("PlayerGui")
 	if not pg then return end
@@ -1114,21 +1093,10 @@ local function buildTouch()
 		b.Parent = touchGui
 		return b
 	end
-	aimBtn = mkBtn("AIM", UDim2.new(1, -86, 1, -210), UDim2.new(0, 64, 0, 64))
 	upBtn = mkBtn("↑", UDim2.new(1, -86, 1, -300), UDim2.new(0, 52, 0, 52))
 	downBtn = mkBtn("↓", UDim2.new(1, -160, 1, -210), UDim2.new(0, 52, 0, 52))
 	upBtn.Visible = false
 	downBtn.Visible = false
-	aimBtn.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
-			if S.AimMode == "トグル" then aimToggleOn = not aimToggleOn else aimHeld = true end
-		end
-	end)
-	aimBtn.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
-			if S.AimMode ~= "トグル" then aimHeld = false end
-		end
-	end)
 	upBtn.InputBegan:Connect(function() flyUp = true end)
 	upBtn.InputEnded:Connect(function() flyUp = false end)
 	downBtn.InputBegan:Connect(function() flyDown = true end)
@@ -1175,7 +1143,6 @@ local function buildFallbackUI()
 		end)
 		return b
 	end
-	addToggle("エイムボット", function() return S.Aim end, function(v) S.Aim = v end)
 	addToggle("サイレント", function() return S.Silent end, function(v) S.Silent = v if v then installSilent() end end)
 	addToggle("トリガー", function() return S.Trigger end, function(v) S.Trigger = v end)
 	addToggle("連射補助", function() return S.Rapid end, function(v) S.Rapid = v end)
@@ -1199,23 +1166,20 @@ end
 local function buildOsageUI()
 	local Window = OSAGE:CreateWindow({ Title = "AEGIS", Subtitle = "OSAGE UI", ToggleKey = "RightShift" })
 	local TabCombat = Window:Tab("戦闘")
-	FEAT[#FEAT + 1] = TabCombat:Toggle("エイムボット", { Flag = "ag_aim", Default = false, Desc = "右クリック長押し / 画面のAIMボタン長押しで吸着", Callback = function(v) S.Aim = v end })
-	TabCombat:Dropdown("エイムの方式", { Flag = "ag_aim_mode", Options = { "ホールド", "トグル", "常時" }, Default = "ホールド", Callback = function(v) S.AimMode = v end })
-	TabCombat:Slider("エイム範囲", { Flag = "ag_aim_fov", Min = 40, Max = 500, Default = 170, Suffix = " px", Callback = function(v) S.AimFov = v end })
-	TabCombat:Toggle("範囲の円を表示", { Flag = "ag_fovc", Default = true, Desc = "灰=構えてない / 白=対象なし / 赤=ロック中", Callback = function(v) S.FovCircle = v end })
-	TabCombat:Slider("滑らかさ", { Flag = "ag_aim_smooth", Min = 2, Max = 60, Default = 16, Desc = "大きいほど速く吸着", Callback = function(v) S.AimSmooth = v end })
+	TabCombat:Slider("サイレント範囲", { Flag = "ag_aim_fov", Min = 40, Max = 500, Default = 170, Suffix = " px", Callback = function(v) S.AimFov = v end })
+	TabCombat:Toggle("範囲の円を表示", { Flag = "ag_fovc", Default = true, Desc = "灰=サイレントOFF / 白=対象なし / 赤=対象あり", Callback = function(v) S.FovCircle = v end })
 	TabCombat:Dropdown("狙う部位", { Flag = "ag_aim_part", Options = { "頭", "胸", "中心" }, Default = "頭", Callback = function(v) S.AimPart = v end })
 	TabCombat:Dropdown("対象の選び方", { Flag = "ag_aim_prio", Options = { "画面中央", "近い順", "体力低い順" }, Default = "画面中央", Callback = function(v) S.TargetPriority = v end })
 	TabCombat:Slider("予測", { Flag = "ag_aim_pred", Min = 0, Max = 30, Default = 10, Desc = "移動予測+ピング補正の強さ", Callback = function(v) S.AimPred = v end })
 	FEAT[#FEAT + 1] = TabCombat:Toggle("チームを除外", { Flag = "ag_team", Default = true, Callback = function(v) S.TeamCheck = v end })
 	FEAT[#FEAT + 1] = TabCombat:Toggle("壁チェック", { Flag = "ag_wall", Default = true, Desc = "壁の向こうの敵は狙わない", Callback = function(v) S.WallCheck = v end })
-	TabCombat:Section("サイレント")
+	TabCombat:Section("サイレント（これが本体）")
 	FEAT[#FEAT + 1] = TabCombat:Toggle("サイレントエイム", { Flag = "ag_silent", Default = false, Desc = "視点を動かさず弾だけ当てる。対応環境でのみ有効", Callback = function(v) S.Silent = v if v then installSilent() end end })
 	TabCombat:Slider("サイレント命中率", { Flag = "ag_silent_hit", Min = 10, Max = 100, Default = 100, Suffix = " %", Callback = function(v) S.SilentHit = v end })
 	TabCombat:Section("発射")
 	FEAT[#FEAT + 1] = TabCombat:Toggle("トリガーボット", { Flag = "ag_trigger", Default = false, Desc = "照準が敵に合った瞬間に自動発射", Callback = function(v) S.Trigger = v end })
 	TabCombat:Slider("トリガーの遅延", { Flag = "ag_trig_delay", Min = 0, Max = 300, Default = 60, Suffix = " ms", Callback = function(v) S.TriggerDelay = v end })
-	FEAT[#FEAT + 1] = TabCombat:Toggle("自動発射", { Flag = "ag_autofire", Default = false, Desc = "エイムがロックしたら自動で撃つ", Callback = function(v) S.AutoFire = v end })
+	FEAT[#FEAT + 1] = TabCombat:Toggle("自動発射", { Flag = "ag_autofire", Default = false, Desc = "サイレントの対象がいたら自動で撃つ", Callback = function(v) S.AutoFire = v end })
 	FEAT[#FEAT + 1] = TabCombat:Toggle("ヒットマーカー", { Flag = "ag_hitmark", Default = true, Desc = "弾が当たった瞬間に照準へ×印を一瞬出す", Callback = function(v) S.Hitmark = v end })
 	FEAT[#FEAT + 1] = TabCombat:Toggle("連射補助", { Flag = "ag_rapid", Default = false, Desc = "発射ボタンを押している間、武器を高速で再発射する", Callback = function(v) S.Rapid = v end })
 	TabCombat:Slider("連射の間隔", { Flag = "ag_rapid_rate", Min = 30, Max = 200, Default = 45, Suffix = " ms", Callback = function(v) S.RapidRate = v end })
@@ -1286,8 +1250,6 @@ conn(UIS.InputBegan, function(input, processed)
 	if not S.Running then return end
 	if input.UserInputType == Enum.UserInputType.MouseButton1 then
 		firing = true
-	elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
-		aimHeld = true
 	elseif input.UserInputType == Enum.UserInputType.Touch then
 		local cam = Workspace.CurrentCamera
 		if cam and input.Position and input.Position.X > cam.ViewportSize.X * 0.5 then
@@ -1299,8 +1261,6 @@ end)
 conn(UIS.InputEnded, function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 then
 		firing = false
-	elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
-		aimHeld = false
 	elseif input.UserInputType == Enum.UserInputType.Touch and input == touchFireInput then
 		firing = false
 		touchFireInput = nil
