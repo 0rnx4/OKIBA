@@ -157,19 +157,11 @@ local function sectionWorkspace()
 	end
 end
 
-local function buildReport()
-	P.Lines = {}
-	pcall(sectionBasic)
-	pcall(sectionChar)
-	pcall(sectionTools)
-	pcall(sectionStorage)
-	pcall(sectionScripts)
-	pcall(sectionGui)
-	pcall(sectionWorkspace)
+local function sectionRemote()
 	add("===== リモート集計 (スパイONで撃つと貯まる) =====")
 	local rows = {}
 	for name, c in pairs(P.RemoteCount) do rows[#rows + 1] = { name, c } end
-	table.sort(rows, function(a, b) return a[2] > b[2] end)
+	table.sort(rows, function(x, y) return x[2] > y[2] end)
 	for i, r in ipairs(rows) do
 		if i > 30 then break end
 		add("REMOTE x%d %s", r[2], r[1])
@@ -180,7 +172,31 @@ local function buildReport()
 	end
 	add("===== 入力ログ (直近) =====")
 	for _, l in ipairs(P.InputLog) do add("IN %s", l) end
-	return table.concat(P.Lines, "\n")
+end
+
+local SECTION_DEFS = nil
+local function buildReport()
+	if not SECTION_DEFS then
+		SECTION_DEFS = {
+			{ "基本", sectionBasic },
+			{ "キャラ", sectionChar },
+			{ "武器", sectionTools },
+			{ "保管庫", function() sectionStorage() sectionScripts() end },
+			{ "ボタン", sectionGui },
+			{ "他", function() sectionWorkspace() sectionRemote() end },
+		}
+	end
+	P.Sections = {}
+	local parts = {}
+	for _, def in ipairs(SECTION_DEFS) do
+		P.Lines = {}
+		pcall(def[2])
+		local txt = table.concat(P.Lines, "\n")
+		P.Sections[def[1]] = txt
+		parts[#parts + 1] = txt
+	end
+	P.Lines = {}
+	return table.concat(parts, "\n\n")
 end
 P.BuildReport = buildReport
 
@@ -256,7 +272,7 @@ conn(RunService.RenderStepped, function()
 	local vp = cam.ViewportSize
 	local cx, cy = vp.X / 2, vp.Y / 2
 	local circ = centerDraws[1]
-	if circ and circ.Kind == nil or circ then
+	if circ then
 		pcall(function()
 			circ.Position = Vector2.new(cx, cy)
 			circ.Radius = 120
@@ -264,6 +280,7 @@ conn(RunService.RenderStepped, function()
 			circ.Thickness = 2
 			circ.Filled = false
 			circ.Color = Color3.fromRGB(255, 255, 0)
+			circ.Visible = true
 		end)
 	end
 	for i = 2, 5 do
@@ -272,6 +289,7 @@ conn(RunService.RenderStepped, function()
 			pcall(function()
 				l.Thickness = 2
 				l.Color = Color3.fromRGB(255, 255, 0)
+				l.Visible = true
 				local g, len = 4, 14
 				if i == 2 then l.From = Vector2.new(cx - g - len, cy) l.To = Vector2.new(cx - g, cy)
 				elseif i == 3 then l.From = Vector2.new(cx + g, cy) l.To = Vector2.new(cx + g + len, cy)
@@ -289,14 +307,33 @@ conn(RunService.RenderStepped, function()
 			t.Outline = true
 			t.Color = Color3.fromRGB(255, 255, 0)
 			t.Position = Vector2.new(cx, cy - 150)
+			t.Visible = true
 		end)
 	end
 end)
 
-local gui, bodyLabel, spyLabel = nil, nil, nil
+local gui, bodyLabel, spyLabel, scrollFrame = nil, nil, nil, nil
+local curSection = "基本"
+local function setBody(txt)
+	if not bodyLabel then return end
+	bodyLabel.Text = txt
+	local w = 640
+	pcall(function() if scrollFrame and scrollFrame.AbsoluteSize.X > 40 then w = scrollFrame.AbsoluteSize.X - 16 end end)
+	local h = 4200
+	local ok, sz = pcall(function()
+		return game:GetService("TextService"):GetTextSize(txt, 13, Enum.Font.Code, Vector2.new(w, 100000))
+	end)
+	if ok and sz then h = sz.Y + 24 end
+	bodyLabel.Size = UDim2.new(1, -6, 0, h)
+	if scrollFrame then scrollFrame.CanvasSize = UDim2.new(0, 0, 0, h + 12) end
+end
+local function showSection(name)
+	curSection = name
+	if P.Sections and P.Sections[name] then setBody(P.Sections[name]) end
+end
 local function refreshPanel()
 	local txt = buildReport()
-	if bodyLabel then bodyLabel.Text = txt end
+	if bodyLabel then showSection(curSection) end
 	return txt
 end
 local function buildPanel()
@@ -307,88 +344,108 @@ local function buildPanel()
 	gui.ResetOnSpawn = false
 	gui.DisplayOrder = 999
 	local frame = Instance.new("Frame")
-	frame.Size = UDim2.new(0, 430, 0, 480)
-	frame.Position = UDim2.new(0.5, -215, 0.5, -240)
+	frame.Size = UDim2.new(0.94, 0, 0.92, 0)
+	frame.Position = UDim2.new(0.03, 0, 0.04, 0)
 	frame.BackgroundColor3 = Color3.fromRGB(12, 12, 16)
-	frame.BackgroundTransparency = 0.08
+	frame.BackgroundTransparency = 0.05
 	frame.Active = true
 	frame.Draggable = true
 	frame.Parent = gui
 	local title = Instance.new("TextLabel")
-	title.Text = "AEGIS 丸裸プローブ"
-	title.Size = UDim2.new(1, 0, 0, 30)
+	title.Text = "AEGIS 丸裸プローブ（ドラッグで移動）"
+	title.Size = UDim2.new(1, 0, 0, 34)
 	title.BackgroundTransparency = 1
 	title.TextColor3 = Color3.fromRGB(255, 255, 255)
-	title.TextSize = 16
+	title.TextSize = 17
 	title.Parent = frame
 	spyLabel = Instance.new("TextLabel")
 	spyLabel.Text = "スパイ: OFF（ONにして撃つとリモートが見える）"
-	spyLabel.Size = UDim2.new(1, -8, 0, 20)
-	spyLabel.Position = UDim2.new(0, 4, 0, 30)
+	spyLabel.Size = UDim2.new(1, -12, 0, 22)
+	spyLabel.Position = UDim2.new(0, 6, 0, 34)
 	spyLabel.BackgroundTransparency = 1
 	spyLabel.TextColor3 = Color3.fromRGB(255, 210, 120)
-	spyLabel.TextSize = 12
+	spyLabel.TextSize = 13
 	spyLabel.TextXAlignment = Enum.TextXAlignment.Left
 	spyLabel.Parent = frame
-	local scroll = Instance.new("ScrollingFrame")
-	scroll.Size = UDim2.new(1, -8, 1, -140)
-	scroll.Position = UDim2.new(0, 4, 0, 54)
-	scroll.BackgroundColor3 = Color3.fromRGB(20, 20, 26)
-	scroll.CanvasSize = UDim2.new(0, 0, 0, 8000)
-	scroll.ScrollBarThickness = 6
-	scroll.Parent = frame
+	local tabNames = { "基本", "キャラ", "武器", "保管庫", "ボタン", "他" }
+	for i, name in ipairs(tabNames) do
+		local tb = Instance.new("TextButton")
+		tb.Text = name
+		tb.Size = UDim2.new(1 / #tabNames, -4, 0, 36)
+		tb.Position = UDim2.new((i - 1) / #tabNames, 2, 0, 58)
+		tb.BackgroundColor3 = Color3.fromRGB(44, 44, 62)
+		tb.TextColor3 = Color3.fromRGB(255, 255, 255)
+		tb.TextSize = 14
+		tb.Parent = frame
+		tb.Activated:Connect(function() showSection(name) end)
+	end
+	scrollFrame = Instance.new("ScrollingFrame")
+	scrollFrame.Size = UDim2.new(1, -10, 1, -196)
+	scrollFrame.Position = UDim2.new(0, 5, 0, 98)
+	scrollFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 26)
+	scrollFrame.CanvasSize = UDim2.new(0, 0, 0, 4200)
+	scrollFrame.ScrollBarThickness = 8
+	scrollFrame.Parent = frame
 	bodyLabel = Instance.new("TextLabel")
-	bodyLabel.Size = UDim2.new(1, -6, 0, 8000)
+	bodyLabel.Size = UDim2.new(1, -6, 0, 4200)
 	bodyLabel.BackgroundTransparency = 1
-	bodyLabel.TextColor3 = Color3.fromRGB(220, 220, 220)
-	bodyLabel.TextSize = 11
-	bodyLabel.Font = Enum.Font.Code
+	bodyLabel.TextColor3 = Color3.fromRGB(225, 225, 225)
+	bodyLabel.TextSize = 13
+	pcall(function() bodyLabel.Font = Enum.Font.Code end)
 	bodyLabel.TextXAlignment = Enum.TextXAlignment.Left
 	bodyLabel.TextYAlignment = Enum.TextYAlignment.Top
 	bodyLabel.Text = "読み込み中..."
-	bodyLabel.Parent = scroll
-	local function mkBtn(txt, x, cb)
+	bodyLabel.Parent = scrollFrame
+	local function mkBtn(txt, col, row, ncols, cb)
 		local b = Instance.new("TextButton")
 		b.Text = txt
-		b.Size = UDim2.new(0, 100, 0, 34)
-		b.Position = UDim2.new(0, x, 1, -78)
-		b.BackgroundColor3 = Color3.fromRGB(36, 36, 48)
+		b.Size = UDim2.new(1 / ncols, -6, 0, 42)
+		b.Position = UDim2.new((col - 1) / ncols, 3, 1, row == 1 and -92 or -46)
+		b.BackgroundColor3 = Color3.fromRGB(40, 40, 58)
 		b.TextColor3 = Color3.fromRGB(255, 255, 255)
-		b.TextSize = 12
+		b.TextSize = 14
 		b.Parent = frame
 		b.Activated:Connect(cb)
 		return b
 	end
-	mkBtn("再集計", 4, function() refreshPanel() end)
-	mkBtn("スパイON/OFF", 108, function()
+	mkBtn("再集計", 1, 1, 4, function() refreshPanel() end)
+	mkBtn("スパイON/OFF", 2, 1, 4, function()
 		setSpy(not P.SpyOn)
 		if spyLabel then spyLabel.Text = "スパイ: " .. (P.SpyOn and "ON（撃ってみて）" or "OFF") end
 	end)
-	mkBtn("中心テスト", 212, function() setCenter(not centerOn) end)
-	mkBtn("閉じる", 316, function() frame.Visible = false end)
-	local function mkBtn2(txt, x, cb)
-		local b = Instance.new("TextButton")
-		b.Text = txt
-		b.Size = UDim2.new(0, 152, 0, 34)
-		b.Position = UDim2.new(0, x, 1, -40)
-		b.BackgroundColor3 = Color3.fromRGB(52, 52, 74)
-		b.TextColor3 = Color3.fromRGB(255, 255, 255)
-		b.TextSize = 12
-		b.Parent = frame
-		b.Activated:Connect(cb)
-		return b
-	end
-	mkBtn2("全文コピー", 4, function()
+	mkBtn("中心テスト", 3, 1, 4, function() setCenter(not centerOn) end)
+	mkBtn("閉じる", 4, 1, 4, function()
+		frame.Visible = false
+		if gui then
+			local rb = gui:FindFirstChild("ReopenBtn")
+			if rb then rb.Visible = true end
+		end
+	end)
+	mkBtn("全文コピー", 1, 2, 3, function()
 		local txt = refreshPanel()
 		if type(setclipboard) == "function" then pcall(function() setclipboard(txt) end) end
 		if spyLabel then spyLabel.Text = "コピーした（チャットに貼って送って）" end
 	end)
-	mkBtn2("ファイル保存", 160, function()
+	mkBtn("ファイル保存", 2, 2, 3, function()
 		local txt = refreshPanel()
 		if type(writefile) == "function" then pcall(function() writefile("aegis_probe_result.txt", txt) end) end
 		if spyLabel then spyLabel.Text = "aegis_probe_result.txt に保存した" end
 	end)
-	mkBtn2("終了", 316, function() P.Unload() end)
+	mkBtn("終了", 3, 2, 3, function() P.Unload() end)
+	local reopen = Instance.new("TextButton")
+	reopen.Name = "ReopenBtn"
+	reopen.Text = "探"
+	reopen.Size = UDim2.new(0, 52, 0, 52)
+	reopen.Position = UDim2.new(0, 8, 0, 76)
+	reopen.BackgroundColor3 = Color3.fromRGB(40, 40, 58)
+	reopen.TextColor3 = Color3.fromRGB(255, 255, 255)
+	reopen.TextSize = 20
+	reopen.Visible = false
+	reopen.Parent = gui
+	reopen.Activated:Connect(function()
+		frame.Visible = true
+		reopen.Visible = false
+	end)
 	gui.Parent = pg
 	refreshPanel()
 end
