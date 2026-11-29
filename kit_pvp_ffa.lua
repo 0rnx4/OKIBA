@@ -54,7 +54,7 @@ local S = {
 	BountyFirst = false,
 	AtkMode = "両方", Chase = true, ChaseRange = 60,
 	OptLevel = "中", FpsCap = "無制限",
-	ReachMode = "ヒットボックス", FastHit = false, CamFace = true, MinCharge = 90, Trigger = false, TriggerRange = 24, JumpReset = false, MaceSwap = true,
+	ReachMode = "ヒットボックス", FastHit = false, CamFace = true, MinCharge = 90, Trigger = false, TriggerRange = 24, JumpReset = false, MaceSwap = true, Brute = false, BruteRange = 30,
 }
 genv.__KITPVP = S
 
@@ -441,6 +441,39 @@ local function reachApply(hrp, size)
 	if reachHrp and reachHrp ~= hrp then reachRestore() end
 	reachHrp = hrp
 	sizeApply(hrp, size, "reach")
+end
+
+
+local lastBrute = 0
+local bruteHrp = nil
+local function bruteStep(now)
+	if not S.Brute then
+		if bruteHrp then sizeRelease(bruteHrp, "brute") bruteHrp = nil end
+		return
+	end
+	if (now - lastBrute) < 0.03 then return end
+	lastBrute = now
+	local char, hum, myHrp = myChar()
+	if not char or not hum or not myHrp or hum.Health <= 0 then return end
+	local target = pickTarget(S.BruteRange, "近い順")
+	if not target then
+		if bruteHrp then sizeRelease(bruteHrp, "brute") bruteHrp = nil end
+		return
+	end
+	local tHum, tHrp = targetParts(target)
+	if not tHum or not tHrp then return end
+	if bruteHrp and bruteHrp ~= tHrp then sizeRelease(bruteHrp, "brute") end
+	bruteHrp = tHrp
+	sizeApply(tHrp, math.max(S.HitboxSize, 12), "brute")
+	local back = -tHrp.CFrame.LookVector * 3.2
+	local pos = tHrp.Position + back + Vector3.new(0, 0.5, 0)
+	myHrp.CFrame = CFrame.lookAt(pos, tHrp.Position + Vector3.new(0, 1, 0))
+	local tool = weaponOf(char) or findBackpackTool(WEAPON_KEYS)
+	if tool and tool.Parent ~= char then pcall(function() hum:EquipTool(tool) end) end
+	if tool then pcall(function() tool:Activate() end) end
+	clickInput()
+	clickAtkBtn()
+	lastAttack = now
 end
 
 local function auraStep(now)
@@ -1266,6 +1299,7 @@ local function buildFallbackUI()
 		b.Activated:Connect(function() set(not get()) render() end)
 	end
 	row("キルオーラ", function() return S.Aura end, function(v) S.Aura = v end)
+	row("ゴリ押し", function() return S.Brute end, function(v) S.Brute = v end)
 	row("高速殴り", function() return S.FastHit end, function(v) S.FastHit = v end)
 	row("レイジ", function() return S.Rage end, function(v) S.Rage = v end)
 	row("チェイン", function() return S.Chain end, function(v) S.Chain = v end)
@@ -1305,7 +1339,7 @@ local function buildFallbackUI()
 		b.Text = "全機能OFF"
 		b.Activated:Connect(function()
 			S.Aura, S.FastHit, S.Hitbox, S.Esp, S.Aim, S.SpeedOn, S.AutoUse, S.Opt = false, false, false, false, false, false, false, false
-			S.Rage, S.Chain, S.Bots, S.MaceAura, S.CrystalAura, S.WindOpener, S.AutoRocket, S.Trigger, S.AntiKb, S.JumpReset, S.InfJump = false, false, false, false, false, false, false, false, false, false, false
+			S.Rage, S.Chain, S.Bots, S.MaceAura, S.CrystalAura, S.WindOpener, S.AutoRocket, S.Trigger, S.AntiKb, S.JumpReset, S.InfJump, S.Brute = false, false, false, false, false, false, false, false, false, false, false, false
 			S.Fly = false
 			flySet(false)
 			optSet(false)
@@ -1334,6 +1368,8 @@ TabCombat:Dropdown("攻撃方式", { Flag = "kp_atkmode", Options = { "両方", 
 TabCombat:Toggle("対象を追跡", { Flag = "kp_chase", Default = true, Desc = "届かない敵には自動で近づく", Callback = function(v) S.Chase = v end })
 TabCombat:Slider("追跡の範囲", { Flag = "kp_chase_range", Min = 15, Max = 120, Default = 60, Suffix = " studs", Callback = function(v) S.ChaseRange = v end })
 TabCombat:Slider("オーラ範囲", { Flag = "kp_aura_range", Min = 8, Max = 60, Default = 18, Suffix = " studs", Callback = function(v) S.AuraRange = v end })
+FEAT[#FEAT + 1] = TabCombat:Toggle("ゴリ押しモード", { Flag = "kp_brute", Default = false, Desc = "敵の背後に張り付いて全攻撃経路を連打する最終手段", Callback = function(v) S.Brute = v end })
+TabCombat:Slider("ゴリ押しの範囲", { Flag = "kp_brute_range", Min = 8, Max = 60, Default = 30, Suffix = " studs", Callback = function(v) S.BruteRange = v end })
 TabCombat:Slider("最低チャージ", { Flag = "kp_charge", Min = 50, Max = 100, Default = 90, Suffix = " %", Desc = "武器の溜めがこの割合を超えてから殴る。1発の威力が最大化される", Callback = function(v) S.MinCharge = v end })
 TabCombat:Slider("攻撃間隔", { Flag = "kp_aura_int", Min = 30, Max = 1000, Default = 420, Suffix = " ms", Desc = "1.21の攻撃クールダウン意識", Callback = function(v) S.AuraInterval = v end })
 TabCombat:Dropdown("対象の選び方", { Flag = "kp_aura_mode", Options = { "近い順", "体力低い順", "画面中央" }, Default = "近い順", Callback = function(v) S.AuraMode = v end })
@@ -1493,6 +1529,7 @@ local acc = 0
 conn(RunService.Heartbeat, function(dt)
 	if not S.Running then return end
 	local now = os.clock()
+	pcall(bruteStep, now)
 	pcall(auraStep, now)
 	if not S.Aura then reachRestore() end
 	pcall(autoStep, now)
@@ -1525,6 +1562,7 @@ function S.Unload()
 	if flyVel then pcall(function() flyVel:Destroy() end) flyVel = nil end
 	if flyGyro then pcall(function() flyGyro:Destroy() end) flyGyro = nil end
 	sizeRestoreAll()
+	bruteHrp = nil
 	optSet(false)
 	for p in pairs(espPool) do espRemove(p) end
 	if fovCircle then pcall(function() fovCircle:Remove() end) fovCircle = nil end
