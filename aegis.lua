@@ -8,6 +8,7 @@ local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local TeleportService = game:GetService("TeleportService")
 local Lighting = game:GetService("Lighting")
+local GuiService = game:GetService("GuiService")
 local Workspace = workspace
 
 local LP = Players.LocalPlayer
@@ -81,16 +82,32 @@ local function conn(sig, fn)
 end
 
 local function rootOf(char, hum)
+	for _, n in ipairs({ "Gf2Root", "CodBodyRoot", "CodMotionRoot", "HumanoidRootPart", "RootPart" }) do
+		local rp = char:FindFirstChild(n)
+		if rp and rp:IsA("BasePart") then return rp end
+	end
 	if hum then
 		local ok, rp = pcall(function() return hum.RootPart end)
 		if ok and rp then return rp end
 	end
-	local rp = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("RootPart")
-	if rp then return rp end
 	for _, ch in ipairs(char:GetChildren()) do
 		if ch:IsA("BasePart") and string.find(string.lower(ch.Name), "root", 1, true) then return ch end
 	end
 	return nil
+end
+
+local function headOf(char)
+	if not char then return nil end
+	local p = char:FindFirstChild("Low_Head01") or char:FindFirstChild("Head")
+	if p and p:IsA("BasePart") then return p end
+	local best, bestVol = nil, math.huge
+	for _, ch in ipairs(char:GetChildren()) do
+		if ch:IsA("BasePart") and string.find(string.lower(ch.Name), "head", 1, true) then
+			local vol = ch.Size.X * ch.Size.Y * ch.Size.Z
+			if vol > 0 and vol < bestVol then best, bestVol = ch, vol end
+		end
+	end
+	return best
 end
 
 local function partOf(char, name)
@@ -103,9 +120,9 @@ end
 local function aimPartOf(char, hum)
 	local want = S.AimPart
 	if want == "頭" then
-		return partOf(char, "Head") or rootOf(char, hum)
+		return headOf(char) or rootOf(char, hum)
 	elseif want == "胸" then
-		return partOf(char, "UpperTorso") or partOf(char, "Torso") or rootOf(char, hum)
+		return partOf(char, "Low_Body03") or partOf(char, "UpperTorso") or partOf(char, "Torso") or rootOf(char, hum)
 	else
 		return rootOf(char, hum)
 	end
@@ -143,6 +160,8 @@ local function alive(p)
 	if not isEnemy(p) then return nil end
 	local hum = p.Character:FindFirstChildOfClass("Humanoid")
 	if not hum or hum.Health <= 0 then return nil end
+	local okI, inv = pcall(function() return p:GetAttribute("Invincible") end)
+	if okI and inv == true then return nil end
 	local hrp = rootOf(p.Character, hum)
 	if not hrp then return nil end
 	if spawnProtected(p.Character) then return nil end
@@ -165,9 +184,11 @@ local function losClear(fromPos, targetChar, targetPart)
 	if mc then filter[#filter + 1] = mc end
 	if targetChar then filter[#filter + 1] = targetChar end
 	rayParams.FilterDescendantsInstances = filter
+	rayGuard = true
 	local ok, hit = pcall(function()
 		return Workspace:Raycast(origin, dir.Unit * (dist - 1), rayParams)
 	end)
+	rayGuard = false
 	if not ok then return true end
 	return hit == nil
 end
@@ -184,9 +205,30 @@ local function getPing()
 		return nil
 	end)
 	if ok and type(v) == "number" and v > 0 and v < 1000 then pingCache = v / 1000 return pingCache end
+	local okA, pa = pcall(function() return LP:GetAttribute("Ping") end)
+	if okA and type(pa) == "number" and pa > 0 and pa < 1000 then pingCache = pa / 1000 return pingCache end
 	pingCache = 0.08
 	return pingCache
 end
+
+local insetCache, insetAt = nil, 0
+local function getInset()
+	local now = os.clock()
+	if insetCache and now - insetAt < 1 then return insetCache end
+	insetAt = now
+	insetCache = Vector2.new(0, 0)
+	local ok, ins = pcall(function() return GuiService:GetGuiInset() end)
+	if ok and ins then insetCache = ins end
+	return insetCache
+end
+local function screenCenter(cam)
+	local vp = cam.ViewportSize
+	local ins = getInset()
+	return Vector2.new(vp.X / 2, vp.Y / 2 + ins.Y / 2)
+end
+S._center = screenCenter
+S._headOf = headOf
+S._rootOf = rootOf
 
 local toolCache, toolCacheAt = nil, 0
 local function equippedTool()
@@ -232,7 +274,7 @@ local function clickInput()
 		local vim = game:GetService("VirtualInputManager")
 		local cam = Workspace.CurrentCamera
 		local x, y = 0, 0
-		if cam then x, y = cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2 end
+		if cam then local c = screenCenter(cam) x, y = c.X, c.Y end
 		vim:SendMouseButtonEvent(x, y, 0, true, game, 0)
 		vim:SendMouseButtonEvent(x, y, 0, false, game, 0)
 	end)
@@ -312,7 +354,7 @@ local function refreshCache(force)
 			cache.hp[p] = hum.Health
 			list[#list + 1] = {
 				p = p, hum = hum, hrp = hrp, char = p.Character,
-				head = partOf(p.Character, "Head"),
+				head = headOf(p.Character),
 				dist = myHrp and (hrp.Position - myHrp.Position).Magnitude or 0,
 			}
 		end
@@ -334,8 +376,7 @@ local function pickTarget()
 	local cam = Workspace.CurrentCamera
 	if not cam then return nil, nil end
 	refreshCache(false)
-	local vp = cam.ViewportSize
-	local center = Vector2.new(vp.X / 2, vp.Y / 2)
+	local center = screenCenter(cam)
 	local best, bestPart, bestScore = nil, nil, math.huge
 	for _, e in ipairs(cache.list) do
 		local part = aimPartOf(e.char, e.hum)
@@ -427,8 +468,8 @@ local function drawOverlays()
 		end
 	end
 	local showHit = S.Hitmark and now < hitmarkUntil
-	local vp = cam.ViewportSize
-	local cx, cy = vp.X / 2, vp.Y / 2
+	local ctr = screenCenter(cam)
+	local cx, cy = ctr.X, ctr.Y
 	for i, l in ipairs(hitLines) do
 		l.Visible = showHit
 		if showHit then
@@ -449,7 +490,7 @@ local function drawOverlays()
 			statusText.Size = 14
 			statusText.Outline = true
 			statusText.Color = Color3.fromRGB(255, 255, 255)
-			statusText.Position = Vector2.new(10, 8)
+			statusText.Position = Vector2.new(10, 8 + getInset().Y)
 		end
 	end
 end
@@ -463,8 +504,7 @@ local function aimStep()
 	if fovCircle then
 		fovCircle.Visible = S.FovCircle
 		if S.FovCircle then
-			local vp = cam.ViewportSize
-			fovCircle.Position = Vector2.new(vp.X / 2, vp.Y / 2)
+			fovCircle.Position = screenCenter(cam)
 			fovCircle.Radius = S.AimFov
 			fovCircle.NumSides = 48
 			fovCircle.Thickness = 1
@@ -482,8 +522,8 @@ local function aimStep()
 	for i, l in ipairs(crossLines) do
 		l.Visible = S.Cross
 		if S.Cross then
-			local vp = cam.ViewportSize
-			local cx, cy = vp.X / 2, vp.Y / 2
+			local ctr = screenCenter(cam)
+			local cx, cy = ctr.X, ctr.Y
 			local g, len = 6, 11
 			l.Thickness = 1
 			l.Color = Color3.fromRGB(255, 255, 255)
@@ -518,6 +558,8 @@ end
 
 local silentHooked = false
 local oldIndex = nil
+local oldNamecall = nil
+local rayGuard = false
 local function silentPos()
 	if not S.Silent or not S.Locked then return nil end
 	if math.random(1, 100) > S.SilentHit then return nil end
@@ -535,7 +577,32 @@ local function installSilent()
 		local mt = getrawmetatable(game)
 		if not mt then return end
 		oldIndex = mt.__index
+		oldNamecall = mt.__namecall
 		setreadonly(mt, false)
+		if oldNamecall then
+			mt.__namecall = newcclosure(function(self, ...)
+				local method = getnamecallmethod()
+				if method == "Raycast" and self == Workspace and S.Running and S.Silent and not rayGuard then
+					local origin, dir, params = ...
+					local cam = Workspace.CurrentCamera
+					if cam and origin and dir then
+						local co = cam.CFrame.Position
+						if (origin - co).Magnitude < 2.5 and dir.Unit:Dot(cam.CFrame.LookVector) > 0.9 then
+							rayGuard = true
+							local pos = silentPos()
+							rayGuard = false
+							if pos then
+								local nd = pos - origin
+								if nd.Magnitude > 0.1 then
+									return oldNamecall(self, origin, nd.Unit * dir.Magnitude, params)
+								end
+							end
+						end
+					end
+				end
+				return oldNamecall(self, ...)
+			end)
+		end
 		mt.__index = newcclosure(function(self, k)
 			if S.Running and S.Silent and (k == "Hit" or k == "Target") then
 				local mouse = nil
@@ -573,7 +640,9 @@ local function triggerStep(now)
 	local origin = cam.CFrame.Position
 	local dir = cam.CFrame.LookVector * S.TriggerRange
 	rayParams.FilterDescendantsInstances = LP.Character and { LP.Character } or {}
+	rayGuard = true
 	local ok, res = pcall(function() return Workspace:Raycast(origin, dir, rayParams) end)
+	rayGuard = false
 	if not ok or not res or not res.Instance then return end
 	local model = res.Instance
 	for _ = 1, 6 do
