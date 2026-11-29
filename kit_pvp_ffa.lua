@@ -54,7 +54,7 @@ local S = {
 	BountyFirst = false,
 	AtkMode = "両方", Chase = true, ChaseRange = 60,
 	OptLevel = "中", FpsCap = "無制限",
-	ReachMode = "ヒットボックス", FastHit = false, CamFace = true,
+	ReachMode = "ヒットボックス", FastHit = false, CamFace = true, MinCharge = 90, Trigger = false, TriggerRange = 24, JumpReset = false, MaceSwap = true,
 }
 genv.__KITPVP = S
 
@@ -367,6 +367,16 @@ local lastAttack = 0
 local auraWaitStart = 0
 local lastWind, windTarget = 0, nil
 local lastChainTarget = nil
+local lastSeenHp, hurtAt = math.huge, 0
+local function weaponCd(tool)
+	if not tool then return 620 end
+	local n = string.lower(tool.Name)
+	if string.find(n, "mace", 1, true) then return 1600 end
+	if string.find(n, "axe", 1, true) then return 900 end
+	if string.find(n, "trident", 1, true) then return 900 end
+	if string.find(n, "spear", 1, true) then return 800 end
+	return 620
+end
 local lastChase = 0
 local swingTgt, swingHp, swingCount, swingCheck = nil, 0, 0, 0
 local waitTarget = nil
@@ -472,10 +482,16 @@ local function auraStep(now)
 		local look = Vector3.new(tHrp.Position.X, myHrp.Position.Y, tHrp.Position.Z)
 		myHrp.CFrame = CFrame.lookAt(myHrp.Position, look)
 	end
-	local interval = S.AuraInterval
-	if S.Rage then interval = math.max(80, interval * 0.45) end
+	local earlyTool = weaponOf(char) or findBackpackTool(WEAPON_KEYS)
+	local interval = math.max(S.AuraInterval, weaponCd(earlyTool) * S.MinCharge / 100)
+	if S.Rage then interval = math.max(60, weaponCd(earlyTool) * 0.45) end
 	if S.FastHit then interval = 45 end
 	if (now - lastAttack) * 1000 < interval then return end
+	if swingTgt == target and not S.FastHit then
+		if tHum.Health < lastSeenHp then hurtAt = now end
+		if hurtAt > 0 and (now - hurtAt) < 0.48 then return end
+	end
+	lastSeenHp = tHum.Health
 	if S.AutoCrit then
 		local vy = myHrp.AssemblyLinearVelocity.Y
 		if vy >= -2 then
@@ -493,7 +509,7 @@ local function auraStep(now)
 	if target ~= swingTgt then
 		swingTgt, swingHp, swingCount, swingCheck = target, tHum.Health, 0, now
 	end
-	local tool = weaponOf(char) or findBackpackTool(WEAPON_KEYS)
+	local tool = earlyTool
 	if tool and tool.Parent ~= char then
 		pcall(function() hum:EquipTool(tool) end)
 		task.wait(0.05)
@@ -568,6 +584,14 @@ local function maceStep(now)
 	for _, t in ipairs(char:GetChildren()) do
 		if t:IsA("Tool") and string.find(string.lower(t.Name), "mace", 1, true) then tool = t break end
 	end
+	local swappedFrom = nil
+	if not tool and S.MaceSwap then
+		tool = findBackpackTool({ "mace" })
+		if tool then
+			swappedFrom = weaponOf(char) or toolOf(char)
+			pcall(function() hum:EquipTool(tool) end)
+		end
+	end
 	if not tool then return end
 	local vy = myHrp.AssemblyLinearVelocity.Y
 	if vy > -S.MaceMinFall then return end
@@ -585,6 +609,16 @@ local function maceStep(now)
 		myHrp.CFrame = CFrame.lookAt(myHrp.Position, tHrp.Position)
 		swingTool(tool)
 		lastMace = now
+		if swappedFrom then
+			local back = swappedFrom
+			task.spawn(function()
+				task.wait(0.12)
+				local _, hum2 = myChar()
+				if hum2 and back.Parent and back.Parent ~= LP.Character then
+					pcall(function() hum2:EquipTool(back) end)
+				end
+			end)
+		end
 	end
 end
 
@@ -626,6 +660,39 @@ local function crystalStep(now)
 end
 
 local lastRocket = 0
+local lastMyHp, lastJumpReset = math.huge, 0
+
+local lastTrigger = 0
+local function triggerStep(now)
+	if not S.Trigger then return end
+	if (now - lastTrigger) < 0.25 then return end
+	local char, hum, myHrp = myChar()
+	if not char or not hum or not myHrp or hum.Health <= 0 then return end
+	local cam = Workspace.CurrentCamera
+	if not cam then return end
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { char }
+	local hit = Workspace:Raycast(cam.CFrame.Position, cam.CFrame.LookVector * S.TriggerRange, params)
+	if not hit or not hit.Instance then return end
+	local model = hit.Instance
+	while model and not model:IsA("Model") do model = model.Parent end
+	if not model or model == char then return end
+	local tHum = model:FindFirstChildOfClass("Humanoid")
+	local tHrp = model:FindFirstChild("HumanoidRootPart")
+	if not tHum or not tHrp or tHum.Health <= 0 then return end
+	if model:FindFirstChildOfClass("ForceField") then return end
+	local tool = weaponOf(char) or findBackpackTool(WEAPON_KEYS)
+	if tool and tool.Parent ~= char then
+		pcall(function() hum:EquipTool(tool) end)
+		task.wait(0.05)
+	end
+	local look = Vector3.new(tHrp.Position.X, myHrp.Position.Y, tHrp.Position.Z)
+	myHrp.CFrame = CFrame.lookAt(myHrp.Position, look)
+	swingTool(tool)
+	lastTrigger = now
+end
+
 local function rocketStep(now)
 	if not (S.AutoRocket and S.Fly) then return end
 	if (now - lastRocket) < 1.6 then return end
@@ -892,6 +959,11 @@ local safePos, lastSafe = nil, 0
 local function moveStep(now)
 	local char, hum, hrp = myChar()
 	if not char or not hum or not hrp then return end
+	if S.JumpReset and hum.Health < lastMyHp and (now - lastJumpReset) > 0.6 and hum.FloorMaterial ~= Enum.Material.Air then
+		pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
+		lastJumpReset = now
+	end
+	lastMyHp = hum.Health
 	if S.SpeedOn then hum.WalkSpeed = S.SpeedVal end
 	if S.JumpOn then
 		pcall(function() hum.JumpPower = S.JumpVal end)
@@ -1209,6 +1281,7 @@ TabCombat:Dropdown("攻撃方式", { Flag = "kp_atkmode", Options = { "両方", 
 TabCombat:Toggle("対象を追跡", { Flag = "kp_chase", Default = true, Desc = "届かない敵には自動で近づく", Callback = function(v) S.Chase = v end })
 TabCombat:Slider("追跡の範囲", { Flag = "kp_chase_range", Min = 15, Max = 120, Default = 60, Suffix = " studs", Callback = function(v) S.ChaseRange = v end })
 TabCombat:Slider("オーラ範囲", { Flag = "kp_aura_range", Min = 8, Max = 60, Default = 18, Suffix = " studs", Callback = function(v) S.AuraRange = v end })
+TabCombat:Slider("最低チャージ", { Flag = "kp_charge", Min = 50, Max = 100, Default = 90, Suffix = " %", Desc = "武器の溜めがこの割合を超えてから殴る。1発の威力が最大化される", Callback = function(v) S.MinCharge = v end })
 TabCombat:Slider("攻撃間隔", { Flag = "kp_aura_int", Min = 30, Max = 1000, Default = 420, Suffix = " ms", Desc = "1.21の攻撃クールダウン意識", Callback = function(v) S.AuraInterval = v end })
 TabCombat:Dropdown("対象の選び方", { Flag = "kp_aura_mode", Options = { "近い順", "体力低い順", "画面中央" }, Default = "近い順", Callback = function(v) S.AuraMode = v end })
 TabCombat:Toggle("攻撃時に相手を向く", { Flag = "kp_face", Default = true, Callback = function(v) S.FaceTarget = v end })
@@ -1248,6 +1321,7 @@ FEAT[#FEAT + 1] = TabAim:Toggle("三人称の距離を変更", { Flag = "kp_camd
 TabAim:Slider("三人称の距離", { Flag = "kp_camdist", Min = 8, Max = 80, Default = 24, Callback = function(v) S.CamDist = v end })
 
 local TabSpecial = Window:Tab("特殊")
+FEAT[#FEAT + 1] = TabSpecial:Toggle("メイス自動スワップ", { Flag = "kp_maceswap", Default = true, Desc = "落下攻撃の瞬間だけメイスに持ち替えて、殴ったら元の武器に戻す", Callback = function(v) S.MaceSwap = v end })
 FEAT[#FEAT + 1] = TabSpecial:Toggle("メイス落下加速", { Flag = "kp_macebook", Default = true, Desc = "落下攻撃の直前に落下速度を上げてメイスの火力を伸ばす", Callback = function(v) S.MaceBoost = v end })
 FEAT[#FEAT + 1] = TabSpecial:Toggle("メイスオーラ", { Flag = "kp_mace", Default = false, Desc = "メイス持ちで敵の真上から落下攻撃した瞬間に殴る", Callback = function(v) S.MaceAura = v end })
 TabSpecial:Slider("メイスの最低落下速度", { Flag = "kp_mace_fall", Min = 5, Max = 60, Default = 18, Callback = function(v) S.MaceMinFall = v end })
@@ -1287,6 +1361,9 @@ TabMove:Slider("ジャンプ力", { Flag = "kp_jump", Min = 50, Max = 150, Defau
 FEAT[#FEAT + 1] = TabMove:Toggle("無限ジャンプ", { Flag = "kp_infjump", Default = false, Desc = "ジャンプボタンの連打で空中でも跳べる", Callback = function(v) S.InfJump = v end })
 FEAT[#FEAT + 1] = TabMove:Toggle("フライ", { Flag = "kp_fly", Default = false, Callback = function(v) S.Fly = v flySet(v) end })
 TabMove:Slider("フライ速度", { Flag = "kp_fly_speed", Min = 10, Max = 200, Default = 50, Callback = function(v) S.FlySpeed = v end })
+FEAT[#FEAT + 1] = TabAim:Toggle("トリガーボット", { Flag = "kp_trigger", Default = false, Desc = "照準が敵に合った瞬間に殴る", Callback = function(v) S.Trigger = v end })
+TabAim:Slider("トリガーの範囲", { Flag = "kp_trig_range", Min = 10, Max = 40, Default = 24, Suffix = " studs", Callback = function(v) S.TriggerRange = v end })
+FEAT[#FEAT + 1] = TabMove:Toggle("ジャンプリセット", { Flag = "kp_jumpreset", Default = false, Desc = "被弾した瞬間に跳んでノックバックを減らす", Callback = function(v) S.JumpReset = v end })
 FEAT[#FEAT + 1] = TabMove:Toggle("ノックバック軽減", { Flag = "kp_antikb", Default = false, Callback = function(v) S.AntiKb = v end })
 TabMove:Slider("軽減率", { Flag = "kp_antikb_val", Min = 10, Max = 100, Default = 50, Suffix = " %", Callback = function(v) S.AntiKbVal = v end })
 FEAT[#FEAT + 1] = TabMove:Toggle("落下したら戻る", { Flag = "kp_antivoid", Default = false, Callback = function(v) S.AntiVoid = v end })
@@ -1370,6 +1447,7 @@ conn(RunService.Heartbeat, function(dt)
 	pcall(maceStep, now)
 	pcall(crystalStep, now)
 	pcall(rocketStep, now)
+	pcall(triggerStep, now)
 	acc = acc + dt
 	if acc >= 0.25 then
 		acc = 0
