@@ -34,6 +34,7 @@ local S = {
 	SpeedOn = false, SpeedVal = 24, JumpOn = false, JumpVal = 60, InfJump = false,
 	Fly = false, FlySpeed = 55, Bhop = false, AntiVoid = false, NoClip = false,
 	CamFovOn = false, CamFov = 100, Cross = false, Opt = false, OptLevel = "中", FpsCap = "無制限",
+	AutoFire = false, Hitmark = true, EspArrow = false, Status = false,
 	Target = nil, Locked = nil,
 	_errs = {},
 }
@@ -280,7 +281,9 @@ local function clickFireBtn()
 	return ok
 end
 
+local lastFireAt = 0
 local function fireOnce()
+	lastFireAt = os.clock()
 	local tool = equippedTool()
 	if tool then pcall(function() tool:Activate() end) end
 	clickInput()
@@ -298,6 +301,35 @@ local function aimActive()
 	return aimHeld
 end
 
+local cache = { list = {}, at = 0, hp = {} }
+local hitmarkUntil = 0
+local function refreshCache(force)
+	local now = os.clock()
+	if not force and now - cache.at < 0.05 then return end
+	cache.at = now
+	local _, _, myHrp = myChar()
+	local list = cache.list
+	for i = #list, 1, -1 do list[i] = nil end
+	for _, p in ipairs(Players:GetPlayers()) do
+		local hum, hrp = alive(p)
+		if hum and hrp then
+			local prevHp = cache.hp[p]
+			if prevHp and hum.Health < prevHp - 0.5 and (now - lastFireAt < 0.35 or S.Locked == p) then
+				hitmarkUntil = now + 0.13
+				S._hitmarkAt = now
+			end
+			cache.hp[p] = hum.Health
+			list[#list + 1] = {
+				p = p, hum = hum, hrp = hrp, char = p.Character,
+				head = partOf(p.Character, "Head"),
+				dist = myHrp and (hrp.Position - myHrp.Position).Magnitude or 0,
+			}
+		end
+	end
+end
+S._cache = cache
+S._refreshCache = refreshCache
+
 local function predictedPos(part, hum)
 	local pos = part.Position
 	local vel = Vector3.new(0, 0, 0)
@@ -310,33 +342,30 @@ end
 local function pickTarget()
 	local cam = Workspace.CurrentCamera
 	if not cam then return nil, nil end
+	refreshCache(false)
 	local vp = cam.ViewportSize
 	local center = Vector2.new(vp.X / 2, vp.Y / 2)
-	local _, _, myHrp = myChar()
 	local best, bestPart, bestScore = nil, nil, math.huge
-	for _, p in ipairs(Players:GetPlayers()) do
-		local hum, hrp = alive(p)
-		if hum and hrp then
-			local part = aimPartOf(p.Character, hum)
-			if part then
-				local pos = predictedPos(part, hum)
-				local sp, onScreen = cam:WorldToViewportPoint(pos)
-				if onScreen then
-					local d2 = (Vector2.new(sp.X, sp.Y) - center).Magnitude
-					if d2 <= S.AimFov then
-						local score
-						if S.TargetPriority == "近い順" and myHrp then
-							score = (hrp.Position - myHrp.Position).Magnitude
-						elseif S.TargetPriority == "体力低い順" then
-							score = hum.Health
-						else
-							score = d2
-						end
-						if S.Locked == p then score = score * 0.55 end
-						if score < bestScore then
-							if not S.WallCheck or losClear(cam.CFrame.Position, p.Character, part) then
-								best, bestPart, bestScore = p, part, score
-							end
+	for _, e in ipairs(cache.list) do
+		local part = aimPartOf(e.char, e.hum)
+		if part then
+			local pos = predictedPos(part, e.hum)
+			local sp, onScreen = cam:WorldToViewportPoint(pos)
+			if onScreen then
+				local d2 = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+				if d2 <= S.AimFov then
+					local score
+					if S.TargetPriority == "近い順" then
+						score = e.dist
+					elseif S.TargetPriority == "体力低い順" then
+						score = e.hum.Health
+					else
+						score = d2
+					end
+					if S.Locked == e.p then score = score * 0.55 end
+					if score < bestScore then
+						if not S.WallCheck or losClear(cam.CFrame.Position, e.char, part) then
+							best, bestPart, bestScore = e.p, part, score
 						end
 					end
 				end
@@ -381,9 +410,64 @@ local function ensureCross()
 	end
 end
 
+local hitLines = {}
+local statusText = nil
+local lastOverlayAt = 0
+local fpsEma = 60
+local function drawOverlays()
+	local cam = Workspace.CurrentCamera
+	if not cam then return end
+	local now = os.clock()
+	if now > lastOverlayAt then
+		local dt = now - lastOverlayAt
+		if dt > 0 and dt < 1 then fpsEma = fpsEma * 0.9 + (1 / dt) * 0.1 end
+	end
+	lastOverlayAt = now
+	if type(Drawing) == "table" then
+		if #hitLines == 0 then
+			for i = 1, 4 do
+				local ok, l = pcall(function() return Drawing.new("Line") end)
+				if ok then hitLines[i] = l end
+			end
+		end
+		if not statusText then
+			local ok, t = pcall(function() return Drawing.new("Text") end)
+			if ok then statusText = t end
+		end
+	end
+	local showHit = S.Hitmark and now < hitmarkUntil
+	local vp = cam.ViewportSize
+	local cx, cy = vp.X / 2, vp.Y / 2
+	for i, l in ipairs(hitLines) do
+		l.Visible = showHit
+		if showHit then
+			local g, len = 7, 9
+			l.Thickness = 2
+			l.Color = Color3.fromRGB(255, 70, 70)
+			if i == 1 then l.From = Vector2.new(cx - g - len, cy - g - len) l.To = Vector2.new(cx - g, cy - g)
+			elseif i == 2 then l.From = Vector2.new(cx + g, cy - g) l.To = Vector2.new(cx + g + len, cy - g - len)
+			elseif i == 3 then l.From = Vector2.new(cx - g - len, cy + g + len) l.To = Vector2.new(cx - g, cy + g)
+			else l.From = Vector2.new(cx + g, cy + g) l.To = Vector2.new(cx + g + len, cy + g + len) end
+		end
+	end
+	if statusText then
+		statusText.Visible = S.Status
+		if S.Status then
+			refreshCache(false)
+			statusText.Text = ("FPS %d  Ping %dms  敵 %d%s"):format(math.floor(fpsEma + 0.5), math.floor(getPing() * 1000), #cache.list, S.Locked and ("  ロック中: " .. S.Locked.DisplayName) or "")
+			statusText.Size = 14
+			statusText.Outline = true
+			statusText.Color = Color3.fromRGB(255, 255, 255)
+			statusText.Position = Vector2.new(10, 8)
+		end
+	end
+end
+
+local lastAutoFire = 0
 local function aimStep()
 	local cam = Workspace.CurrentCamera
 	if not cam then return end
+	drawOverlays()
 	ensureFov()
 	if fovCircle then
 		local vis = S.Aim and S.FovCircle
@@ -434,6 +518,13 @@ local function aimStep()
 	if p and part then
 		S.Locked = p
 		S.Target = p
+		if S.AutoFire then
+			local nowA = os.clock()
+			if nowA - lastAutoFire >= 0.07 then
+				lastAutoFire = nowA
+				fireOnce()
+			end
+		end
 		if not S.Silent then
 			local hum = p.Character and p.Character:FindFirstChildOfClass("Humanoid")
 			local pos = predictedPos(part, hum)
@@ -609,14 +700,12 @@ end
 
 local function hitboxStep()
 	if not S.Hitbox then return end
-	for _, p in ipairs(Players:GetPlayers()) do
-		local hum, _ = alive(p)
-		if hum then
-			local part = nil
-			if S.HitboxPart == "頭" then part = partOf(p.Character, "Head") end
-			if not part then part = rootOf(p.Character, hum) end
-			sizeApply(part, S.HitboxSize)
-		end
+	refreshCache(false)
+	for _, ce in ipairs(cache.list) do
+		local part = nil
+		if S.HitboxPart == "頭" then part = ce.head end
+		if not part then part = ce.hrp end
+		sizeApply(part, S.HitboxSize)
 	end
 end
 
@@ -627,28 +716,26 @@ local function knifeStep(now)
 	if not toolIsKnife(tool) then return end
 	local _, _, myHrp = myChar()
 	if not myHrp then return end
-	for _, p in ipairs(Players:GetPlayers()) do
-		local hum, hrp = alive(p)
-		if hum and hrp then
-			local d = (hrp.Position - myHrp.Position).Magnitude
-			if d <= S.KnifeRange then
-				if S.WallCheck and not losClear(myHrp.Position, p.Character, hrp) then return end
-				if now - lastKnife >= 0.28 then
-					lastKnife = now
-					local cam = Workspace.CurrentCamera
-					if cam then
-						local goal = CFrame.lookAt(cam.CFrame.Position, hrp.Position)
-						cam.CFrame = goal
-					end
-					fireOnce()
+	refreshCache(false)
+	for _, ce in ipairs(cache.list) do
+		if ce.dist <= S.KnifeRange then
+			if S.WallCheck and not losClear(myHrp.Position, ce.char, ce.hrp) then return end
+			if now - lastKnife >= 0.28 then
+				lastKnife = now
+				local cam = Workspace.CurrentCamera
+				if cam then
+					local goal = CFrame.lookAt(cam.CFrame.Position, ce.hrp.Position)
+					cam.CFrame = goal
 				end
-				return
+				fireOnce()
 			end
+			return
 		end
 	end
 end
 
 local espPool = {}
+S._espPool = espPool
 local function newDraw(kind)
 	local ok, d = pcall(function() return Drawing.new(kind) end)
 	if ok then return d end
@@ -663,6 +750,7 @@ local function espCreate()
 	e.name = newDraw("Text")
 	e.info = newDraw("Text")
 	e.dot = newDraw("Circle")
+	e.arrow = newDraw("Triangle")
 	return e
 end
 local function espHide(e)
@@ -674,6 +762,7 @@ local function espHide(e)
 	if e.name then e.name.Visible = false end
 	if e.info then e.info.Visible = false end
 	if e.dot then e.dot.Visible = false end
+	if e.arrow then e.arrow.Visible = false end
 end
 local function espRemove(p)
 	local e = espPool[p]
@@ -681,7 +770,7 @@ local function espRemove(p)
 	espPool[p] = nil
 	for _, l in ipairs(e.outlines) do if l then pcall(function() l:Remove() end) end end
 	for _, l in ipairs(e.lines) do if l then pcall(function() l:Remove() end) end end
-	for _, k in ipairs({ "hpBg", "hpFg", "name", "info", "dot" }) do
+	for _, k in ipairs({ "hpBg", "hpFg", "name", "info", "dot", "arrow" }) do
 		if e[k] then pcall(function() e[k]:Remove() end) end
 	end
 end
@@ -693,6 +782,8 @@ local function hpColor(pct)
 end
 
 local espFrame = 0
+local visMap = {}
+local visCursor = 0
 local function espStep()
 	espFrame += 1
 	if not S.Esp then
@@ -702,101 +793,126 @@ local function espStep()
 	if espFrame % 2 == 0 then return end
 	local cam = Workspace.CurrentCamera
 	if not cam then return end
-	local _, _, myHrp = myChar()
+	refreshCache(false)
+	local vp = cam.ViewportSize
+	if #cache.list > 0 then
+		for _ = 1, 2 do
+			visCursor = (visCursor % #cache.list) + 1
+			local ce = cache.list[visCursor]
+			if ce then visMap[ce.p] = losClear(cam.CFrame.Position, ce.char, ce.head or ce.hrp) end
+		end
+	end
 	local seen = {}
-	for _, p in ipairs(Players:GetPlayers()) do
-		local hum, hrp = alive(p)
-		if hum and hrp then
-			local dist = myHrp and (hrp.Position - myHrp.Position).Magnitude or 0
-			if dist <= S.EspMax then
-				seen[p] = true
-				local e = espPool[p]
-				if not e then e = espCreate() espPool[p] = e end
-				local head = partOf(p.Character, "Head")
-				local topPos = head and (head.Position + Vector3.new(0, 0.9, 0)) or (hrp.Position + Vector3.new(0, 3.4, 0))
-				local botPos = hrp.Position - Vector3.new(0, 3.1, 0)
-				local top, onTop = cam:WorldToViewportPoint(topPos)
-				local bot, onBot = cam:WorldToViewportPoint(botPos)
-				if onTop and onBot and bot.Y > top.Y then
-					local h = bot.Y - top.Y
-					local w = h * 0.52
-					local x = top.X - w / 2
-					local y = top.Y
-					local visible = losClear(cam.CFrame.Position, p.Character, head or hrp)
-					local col = visible and S.EspVisColor or S.EspColor
-					local segs = cornerSegs(x, y, w, h)
-					for i = 1, 8 do
-						local o, l = e.outlines[i], e.lines[i]
-						local s = segs[i]
-						if o then
-							o.Visible = true o.Thickness = S.EspThick + 2 o.Color = Color3.fromRGB(0, 0, 0) o.Transparency = 0.9
-							o.From = Vector2.new(s[1], s[2]) o.To = Vector2.new(s[3], s[4])
-						end
-						if l then
-							l.Visible = true l.Thickness = S.EspThick l.Color = col l.Transparency = 1
-							l.From = Vector2.new(s[1], s[2]) l.To = Vector2.new(s[3], s[4])
-						end
-					end
-					local pct = math.clamp(hum.Health / math.max(1, hum.MaxHealth), 0, 1)
-					if e.hpBg then
-						e.hpBg.Visible = S.EspHp
-						if S.EspHp then
-							e.hpBg.Filled = true e.hpBg.Color = Color3.fromRGB(0, 0, 0) e.hpBg.Transparency = 0.85
-							e.hpBg.Position = Vector2.new(x - 7, y - 1) e.hpBg.Size = Vector2.new(4, h + 2)
-						end
-					end
-					if e.hpFg then
-						e.hpFg.Visible = S.EspHp
-						if S.EspHp then
-							local fh = h * pct
-							e.hpFg.Filled = true e.hpFg.Color = hpColor(pct) e.hpFg.Transparency = 1
-							e.hpFg.Position = Vector2.new(x - 6, y + (h - fh)) e.hpFg.Size = Vector2.new(2, math.max(1, fh))
-						end
-					end
-					if e.name then
-						e.name.Visible = S.EspName
-						if S.EspName then
-							e.name.Text = p.DisplayName
-							e.name.Size = 13 e.name.Center = true e.name.Outline = true
-							e.name.Color = Color3.fromRGB(255, 255, 255)
-							e.name.Position = Vector2.new(x + w / 2, y - 18)
-						end
-					end
-					if e.info then
-						local showInfo = S.EspDist or S.EspWeapon or S.EspHp
-						e.info.Visible = showInfo
-						if showInfo then
-							local parts = {}
-							if S.EspHp then parts[#parts + 1] = tostring(math.floor(hum.Health)) end
-							if S.EspDist then parts[#parts + 1] = tostring(math.floor(dist)) .. "m" end
-							if S.EspWeapon then
-								local t = nil
-								for _, v in ipairs(p.Character:GetChildren()) do if v:IsA("Tool") then t = v break end end
-								if t then parts[#parts + 1] = t.Name end
-							end
-							e.info.Text = table.concat(parts, "  ")
-							e.info.Size = 12 e.info.Center = true e.info.Outline = true
-							e.info.Color = Color3.fromRGB(230, 230, 230)
-							e.info.Position = Vector2.new(x + w / 2, y + h + 3)
-						end
-					end
-					if e.dot then
-						e.dot.Visible = S.EspDot and head ~= nil
-						if S.EspDot and head then
-							local hp2, onH = cam:WorldToViewportPoint(head.Position)
-							if onH then
-								e.dot.Position = Vector2.new(hp2.X, hp2.Y)
-								e.dot.Radius = math.max(2, h * 0.035)
-								e.dot.Thickness = 1 e.dot.Filled = false
-								e.dot.Color = col
-							else
-								e.dot.Visible = false
-							end
-						end
-					end
-				else
-					espHide(e)
+	for _, ce in ipairs(cache.list) do
+		local p, hum, hrp = ce.p, ce.hum, ce.hrp
+		if ce.dist <= S.EspMax then
+			seen[p] = true
+			local e = espPool[p]
+			if not e then e = espCreate() espPool[p] = e end
+			local head = ce.head
+			local topPos = head and (head.Position + Vector3.new(0, 0.9, 0)) or (hrp.Position + Vector3.new(0, 3.4, 0))
+			local botPos = hrp.Position - Vector3.new(0, 3.1, 0)
+			local top, onTop = cam:WorldToViewportPoint(topPos)
+			local bot, onBot = cam:WorldToViewportPoint(botPos)
+			local mid, onMid = cam:WorldToViewportPoint(hrp.Position)
+			local onScreenBox = onTop and onBot and bot.Y > top.Y
+			if not onScreenBox and S.EspArrow and e.arrow then
+				espHide(e)
+				local cx, cy = vp.X / 2, vp.Y / 2
+				local dx, dy = mid.X - cx, mid.Y - cy
+				local m = math.sqrt(dx * dx + dy * dy)
+				if m > 1 then
+					local ux, uy = dx / m, dy / m
+					local r = math.min(vp.X, vp.Y) * 0.42
+					local px, py = cx + ux * r, cy + uy * r
+					e.arrow.Visible = true
+					e.arrow.Filled = true
+					e.arrow.Color = visMap[p] and S.EspVisColor or S.EspColor
+					e.arrow.PointA = Vector2.new(px + ux * 15, py + uy * 15)
+					e.arrow.PointB = Vector2.new(px - uy * 8, py + ux * 8)
+					e.arrow.PointC = Vector2.new(px + uy * 8, py - ux * 8)
 				end
+			elseif onScreenBox then
+				if e.arrow then e.arrow.Visible = false end
+				local h = bot.Y - top.Y
+				local w = h * 0.52
+				local x = top.X - w / 2
+				local y = top.Y
+				local visible = visMap[p]
+				if visible == nil then visible = false end
+				local col = visible and S.EspVisColor or S.EspColor
+				local segs = cornerSegs(x, y, w, h)
+				for i = 1, 8 do
+					local o, l = e.outlines[i], e.lines[i]
+					local sg = segs[i]
+					if o then
+						o.Visible = true o.Thickness = S.EspThick + 2 o.Color = Color3.fromRGB(0, 0, 0) o.Transparency = 0.9
+						o.From = Vector2.new(sg[1], sg[2]) o.To = Vector2.new(sg[3], sg[4])
+					end
+					if l then
+						l.Visible = true l.Thickness = S.EspThick l.Color = col l.Transparency = 1
+						l.From = Vector2.new(sg[1], sg[2]) l.To = Vector2.new(sg[3], sg[4])
+					end
+				end
+				local pct = math.clamp(hum.Health / math.max(1, hum.MaxHealth), 0, 1)
+				if e.hpBg then
+					e.hpBg.Visible = S.EspHp
+					if S.EspHp then
+						e.hpBg.Filled = true e.hpBg.Color = Color3.fromRGB(0, 0, 0) e.hpBg.Transparency = 0.85
+						e.hpBg.Position = Vector2.new(x - 7, y - 1) e.hpBg.Size = Vector2.new(4, h + 2)
+					end
+				end
+				if e.hpFg then
+					e.hpFg.Visible = S.EspHp
+					if S.EspHp then
+						local fh = h * pct
+						e.hpFg.Filled = true e.hpFg.Color = hpColor(pct) e.hpFg.Transparency = 1
+						e.hpFg.Position = Vector2.new(x - 6, y + (h - fh)) e.hpFg.Size = Vector2.new(2, math.max(1, fh))
+					end
+				end
+				if e.name then
+					e.name.Visible = S.EspName
+					if S.EspName then
+						e.name.Text = p.DisplayName
+						e.name.Size = 13 e.name.Center = true e.name.Outline = true
+						e.name.Color = Color3.fromRGB(255, 255, 255)
+						e.name.Position = Vector2.new(x + w / 2, y - 18)
+					end
+				end
+				if e.info then
+					local showInfo = S.EspDist or S.EspWeapon or S.EspHp
+					e.info.Visible = showInfo
+					if showInfo then
+						local parts = {}
+						if S.EspHp then parts[#parts + 1] = tostring(math.floor(hum.Health)) end
+						if S.EspDist then parts[#parts + 1] = tostring(math.floor(ce.dist)) .. "m" end
+						if S.EspWeapon then
+							local t = nil
+							for _, v in ipairs(ce.char:GetChildren()) do if v:IsA("Tool") then t = v break end end
+							if t then parts[#parts + 1] = t.Name end
+						end
+						e.info.Text = table.concat(parts, "  ")
+						e.info.Size = 12 e.info.Center = true e.info.Outline = true
+						e.info.Color = Color3.fromRGB(230, 230, 230)
+						e.info.Position = Vector2.new(x + w / 2, y + h + 3)
+					end
+				end
+				if e.dot then
+					e.dot.Visible = S.EspDot and head ~= nil
+					if S.EspDot and head then
+						local hp2, onH = cam:WorldToViewportPoint(head.Position)
+						if onH then
+							e.dot.Position = Vector2.new(hp2.X, hp2.Y)
+							e.dot.Radius = math.max(2, h * 0.035)
+							e.dot.Thickness = 1 e.dot.Filled = false
+							e.dot.Color = col
+						else
+							e.dot.Visible = false
+						end
+					end
+				end
+			else
+				espHide(e)
 			end
 		end
 	end
@@ -931,6 +1047,42 @@ local function optSet(on)
 	end
 end
 
+local CFG_KEYS = {
+	"Aim", "AimFov", "AimSmooth", "AimPart", "AimPred", "AimMode", "TeamCheck", "WallCheck", "FovCircle", "TargetPriority",
+	"Silent", "SilentHit", "Trigger", "TriggerDelay", "TriggerRange", "Rapid", "RapidRate", "NoRecoil", "NoSpread",
+	"Hitbox", "HitboxSize", "HitboxPart", "Knife", "KnifeRange", "AutoFire", "Hitmark",
+	"Esp", "EspName", "EspHp", "EspDist", "EspWeapon", "EspDot", "EspArrow", "EspMax", "EspThick",
+	"SpeedOn", "SpeedVal", "JumpOn", "JumpVal", "InfJump", "Fly", "FlySpeed", "Bhop", "AntiVoid", "NoClip",
+	"CamFovOn", "CamFov", "Cross", "Status", "OptLevel", "FpsCap",
+}
+local CFG_FILE = "aegis_config.json"
+local function saveConfig()
+	if type(writefile) ~= "function" then return false end
+	local data = {}
+	for _, k in ipairs(CFG_KEYS) do data[k] = S[k] end
+	local ok, json = pcall(function() return game:GetService("HttpService"):JSONEncode(data) end)
+	if not ok or not json then return false end
+	local ok2 = pcall(function() writefile(CFG_FILE, json) end)
+	return ok2
+end
+local function loadConfig()
+	if type(readfile) ~= "function" or type(isfile) ~= "function" then return false end
+	local ok, exists = pcall(function() return isfile(CFG_FILE) end)
+	if not ok or not exists then return false end
+	local ok2, data = pcall(function()
+		return game:GetService("HttpService"):JSONDecode(readfile(CFG_FILE))
+	end)
+	if not ok2 or type(data) ~= "table" then return false end
+	for _, k in ipairs(CFG_KEYS) do
+		local v = data[k]
+		if v ~= nil and type(v) == type(S[k]) then S[k] = v end
+	end
+	return true
+end
+S._saveConfig = saveConfig
+S._loadConfig = loadConfig
+pcall(loadConfig)
+
 local function fpsCapApply()
 	if type(setfpscap) ~= "function" then return end
 	local map = { ["無制限"] = 999, ["120"] = 120, ["60"] = 60, ["30"] = 30 }
@@ -1063,6 +1215,8 @@ local function buildOsageUI()
 	TabCombat:Section("発射")
 	FEAT[#FEAT + 1] = TabCombat:Toggle("トリガーボット", { Flag = "ag_trigger", Default = false, Desc = "照準が敵に合った瞬間に自動発射", Callback = function(v) S.Trigger = v end })
 	TabCombat:Slider("トリガーの遅延", { Flag = "ag_trig_delay", Min = 0, Max = 300, Default = 60, Suffix = " ms", Callback = function(v) S.TriggerDelay = v end })
+	FEAT[#FEAT + 1] = TabCombat:Toggle("自動発射", { Flag = "ag_autofire", Default = false, Desc = "エイムがロックしたら自動で撃つ", Callback = function(v) S.AutoFire = v end })
+	FEAT[#FEAT + 1] = TabCombat:Toggle("ヒットマーカー", { Flag = "ag_hitmark", Default = true, Desc = "弾が当たった瞬間に照準へ×印を一瞬出す", Callback = function(v) S.Hitmark = v end })
 	FEAT[#FEAT + 1] = TabCombat:Toggle("連射補助", { Flag = "ag_rapid", Default = false, Desc = "発射ボタンを押している間、武器を高速で再発射する", Callback = function(v) S.Rapid = v end })
 	TabCombat:Slider("連射の間隔", { Flag = "ag_rapid_rate", Min = 30, Max = 200, Default = 45, Suffix = " ms", Callback = function(v) S.RapidRate = v end })
 	FEAT[#FEAT + 1] = TabCombat:Toggle("リコイル無効", { Flag = "ag_norecoil", Default = false, Desc = "武器設定のリコイル値を0化+発射中の視点ブレ戻し", Callback = function(v) S.NoRecoil = v if not v then recoilApply(false) end end })
@@ -1079,6 +1233,7 @@ local function buildOsageUI()
 	TabEsp:Toggle("距離", { Flag = "ag_esp_dist", Default = true, Callback = function(v) S.EspDist = v end })
 	TabEsp:Toggle("武器名", { Flag = "ag_esp_weapon", Default = true, Callback = function(v) S.EspWeapon = v end })
 	TabEsp:Toggle("ヘッドドット", { Flag = "ag_esp_dot", Default = true, Callback = function(v) S.EspDot = v end })
+	FEAT[#FEAT + 1] = TabEsp:Toggle("画面外の矢印", { Flag = "ag_esp_arrow", Default = false, Desc = "画面の外にいる敵の方向を画面端の矢印で示す", Callback = function(v) S.EspArrow = v end })
 	TabEsp:Slider("線の太さ", { Flag = "ag_esp_thick", Min = 1, Max = 4, Default = 2, Callback = function(v) S.EspThick = v end })
 	TabEsp:Slider("最大距離", { Flag = "ag_esp_max", Min = 100, Max = 2000, Default = 900, Suffix = " studs", Callback = function(v) S.EspMax = v end })
 	TabEsp:ColorPicker("壁越しの色", { Flag = "ag_esp_color", Default = Color3.fromRGB(255, 70, 70), Callback = function(v) S.EspColor = v end })
@@ -1100,6 +1255,15 @@ local function buildOsageUI()
 	FEAT[#FEAT + 1] = TabSys:Toggle("視野角を変更", { Flag = "ag_camfov_on", Default = false, Callback = function(v) S.CamFovOn = v if not v then local c = Workspace.CurrentCamera if c then c.FieldOfView = 70 end end end })
 	TabSys:Slider("視野角", { Flag = "ag_camfov", Min = 70, Max = 120, Default = 100, Callback = function(v) S.CamFov = v end })
 	FEAT[#FEAT + 1] = TabSys:Toggle("照準を表示", { Flag = "ag_cross", Default = false, Callback = function(v) S.Cross = v end })
+	FEAT[#FEAT + 1] = TabSys:Toggle("ステータス表示", { Flag = "ag_status", Default = false, Desc = "FPS / Ping / 敵の数 / ロック中の相手を左上に出す", Callback = function(v) S.Status = v end })
+	TabSys:Button("設定を保存", function()
+		if saveConfig() then if OSAGE then pcall(function() OSAGE:Notify("保存した") end) end
+		elseif OSAGE then pcall(function() OSAGE:Notify("保存できない環境") end) end
+	end)
+	TabSys:Button("設定を読み込む", function()
+		if loadConfig() then if OSAGE then pcall(function() OSAGE:Notify("読み込んだ。UI表示は再実行で反映") end) end
+		elseif OSAGE then pcall(function() OSAGE:Notify("設定ファイルが無い") end) end
+	end)
 	FEAT[#FEAT + 1] = TabSys:Toggle("FPS最適化", { Flag = "ag_opt", Default = false, Desc = "影・パーティクル等を切る。OFFで完全復元", Callback = function(v) S.Opt = v optSet(v) end })
 	TabSys:Dropdown("最適化の強さ", { Flag = "ag_opt_level", Options = { "軽", "中", "強" }, Default = "中", Callback = function(v) S.OptLevel = v if S.Opt then optSet(false) optSet(true) end end })
 	TabSys:Dropdown("FPS上限", { Flag = "ag_fpscap", Options = { "無制限", "120", "60", "30" }, Default = "無制限", Callback = function(v) S.FpsCap = v fpsCapApply() end })
@@ -1149,6 +1313,8 @@ conn(UIS.JumpRequest, function()
 end)
 conn(Players.PlayerRemoving, function(p)
 	espRemove(p)
+	cache.hp[p] = nil
+	visMap[p] = nil
 	if S.Locked == p then S.Locked = nil end
 	if S.Target == p then S.Target = nil end
 end)
@@ -1206,6 +1372,9 @@ function S.Unload()
 	if fovCircle then pcall(function() fovCircle:Remove() end) fovCircle = nil end
 	for _, l in ipairs(crossLines) do pcall(function() l:Remove() end) end
 	crossLines = {}
+	for _, l in ipairs(hitLines) do pcall(function() l:Remove() end) end
+	hitLines = {}
+	if statusText then pcall(function() statusText:Remove() end) statusText = nil end
 	if touchGui then pcall(function() touchGui:Destroy() end) touchGui = nil end
 	if fbGui then pcall(function() fbGui:Destroy() end) fbGui = nil end
 	pcall(function() OSAGE:Unload() end)
