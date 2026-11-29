@@ -1,7 +1,5 @@
 local PLACE_ID = 125269738749167
 if game.PlaceId ~= PLACE_ID then
-	local lp0 = game:GetService("Players").LocalPlayer
-	if lp0 then lp0:Kick("AEGIS専用") end
 	return
 end
 
