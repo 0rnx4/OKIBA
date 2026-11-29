@@ -386,6 +386,16 @@ local lastChase = 0
 local swingTgt, swingHp, swingCount, swingCheck = nil, 0, 0, 0
 local waitTarget = nil
 local sizeStore = {}
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+local toolCache, toolCacheAt = nil, 0
+local function getWeapon(char, now)
+	if toolCache and toolCache.Parent == char and (now - toolCacheAt) < 0.35 then return toolCache end
+	local t = weaponOf(char) or findBackpackTool(WEAPON_KEYS)
+	toolCache, toolCacheAt = t, now
+	return t
+end
+
 local function sizeApply(hrp, size, owner)
 	local e = sizeStore[hrp]
 	if not e then
@@ -468,7 +478,7 @@ local function bruteStep(now)
 	local back = -tHrp.CFrame.LookVector * 3.2
 	local pos = tHrp.Position + back + Vector3.new(0, 0.5, 0)
 	myHrp.CFrame = CFrame.lookAt(pos, tHrp.Position + Vector3.new(0, 1, 0))
-	local tool = weaponOf(char) or findBackpackTool(WEAPON_KEYS)
+	local tool = getWeapon(char, now)
 	if tool and tool.Parent ~= char then pcall(function() hum:EquipTool(tool) end) end
 	if tool then pcall(function() tool:Activate() end) end
 	clickInput()
@@ -521,7 +531,7 @@ local function auraStep(now)
 		local look = Vector3.new(tHrp.Position.X, myHrp.Position.Y, tHrp.Position.Z)
 		myHrp.CFrame = CFrame.lookAt(myHrp.Position, look)
 	end
-	local earlyTool = weaponOf(char) or findBackpackTool(WEAPON_KEYS)
+	local earlyTool = getWeapon(char, now)
 	local interval = math.max(S.AuraInterval, weaponCd(earlyTool) * S.MinCharge / 100)
 	if S.Rage then interval = math.max(60, weaponCd(earlyTool) * 0.45) end
 	if S.FastHit then interval = 45 end
@@ -710,9 +720,8 @@ local function triggerStep(now)
 	if not char or not hum or not myHrp or hum.Health <= 0 then return end
 	local cam = Workspace.CurrentCamera
 	if not cam then return end
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = { char }
+	rayParams.FilterDescendantsInstances = { char }
+	local params = rayParams
 	local hit = Workspace:Raycast(cam.CFrame.Position, cam.CFrame.LookVector * S.TriggerRange, params)
 	if not hit or not hit.Instance then return end
 	local model = hit.Instance
@@ -722,7 +731,7 @@ local function triggerStep(now)
 	local tHrp = model:FindFirstChild("HumanoidRootPart")
 	if not tHum or not tHrp or tHum.Health <= 0 then return end
 	if model:FindFirstChildOfClass("ForceField") then return end
-	local tool = weaponOf(char) or findBackpackTool(WEAPON_KEYS)
+	local tool = getWeapon(char, now)
 	if tool and tool.Parent ~= char then
 		pcall(function() hum:EquipTool(tool) end)
 		task.wait(0.05)
@@ -908,7 +917,10 @@ local function espDrawOne(e, charM, hum, hrp, dispName)
 		elseif e.Tracer then e.Tracer.Visible = false end
 end
 
+local espTick = 0
 local function espStep()
+	espTick += 1
+	if espTick % 2 == 0 and S.Esp then return end
 	local cam = Workspace.CurrentCamera
 	if not cam then return end
 	if fovCircle then
