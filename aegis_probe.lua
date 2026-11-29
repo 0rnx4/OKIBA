@@ -445,17 +445,23 @@ local function buildPanel()
 			if rb then rb.Visible = true end
 		end
 	end)
-	mkBtn("全文コピー", 1, 2, 3, function()
+	mkBtn("タブコピー", 1, 2, 4, function()
+		refreshPanel()
+		local txt = (P.Sections and P.Sections[curSection]) or ""
+		if type(setclipboard) == "function" then pcall(function() setclipboard(txt) end) end
+		if spyLabel then spyLabel.Text = curSection .. "タブだけコピーした（これを貼って）" end
+	end)
+	mkBtn("全文コピー", 2, 2, 4, function()
 		local txt = refreshPanel()
 		if type(setclipboard) == "function" then pcall(function() setclipboard(txt) end) end
 		if spyLabel then spyLabel.Text = "コピーした（チャットに貼って送って）" end
 	end)
-	mkBtn("ファイル保存", 2, 2, 3, function()
+	mkBtn("ファイル保存", 3, 2, 4, function()
 		local txt = refreshPanel()
 		if type(writefile) == "function" then pcall(function() writefile("aegis_probe_result.txt", txt) end) end
 		if spyLabel then spyLabel.Text = "aegis_probe_result.txt に保存した" end
 	end)
-	mkBtn("終了", 3, 2, 3, function() P.Unload() end)
+	mkBtn("終了", 4, 2, 4, function() P.Unload() end)
 	local reopen = Instance.new("TextButton")
 	reopen.Name = "ReopenBtn"
 	reopen.Text = "探"
