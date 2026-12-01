@@ -10,7 +10,7 @@ if prev and prev.Running then
 	if prev.Unload then pcall(prev.Unload) end
 end
 
-local M = { Running = true, RemoteCount = {}, Recent = {}, SpyOn = true, SpyHooked = false, SpyNote = "", Dump = "" }
+local M = { Running = true, RemoteCount = {}, Recent = {}, SpyOn = true, SpyHooked = false, SpyNote = "", Dump = "", Deep = {}, HitLines = {}, FireKeys = {}, FireSeen = 0 }
 genv.__FEARLESS_MINI = M
 local panelBig = false
 local PANEL_SMALL = UDim2.new(0.42, 0, 0.5, 0)
@@ -30,6 +30,97 @@ local function argStr(v)
 		if ok and n then return typeof(v) .. ":" .. tostring(n) end
 		return t
 	end
+end
+local DEEP_REMOTES = { Fire = true, Melee = true, AbilityCast = true, SetWalk = true, EquipSlot = true, PovCast = true }
+local DEEP_ORDER = { "Fire", "Melee", "AbilityCast", "SetWalk", "EquipSlot", "PovCast" }
+local DEEP_CAP = 12
+local HIT_CAP = 4
+local FIRE_KEY_PATS = { "dir", "origin", "pos", "hit", "part", "target" }
+local function numStr(v)
+	if v == math.floor(v) and math.abs(v) < 9.007199254740992e15 then return tostring(v) end
+	if math.abs(v) >= 1e9 then return tostring(v) end
+	return string.format("%.4g", v)
+end
+local function isInst(v)
+	if typeof(v) == "Instance" then return true end
+	return type(v) == "table" and rawget(v, "_isInst") == true
+end
+local function isVec3(v)
+	if typeof(v) == "Vector3" then return true end
+	if type(v) ~= "table" or rawget(v, "_isInst") == true then return false end
+	local ok, x, y, z = pcall(function() return v.X, v.Y, v.Z end)
+	if not ok or type(x) ~= "number" or type(y) ~= "number" or type(z) ~= "number" then return false end
+	local okp, pos = pcall(function() return v.Position end)
+	if okp and type(pos) == "table" then return false end
+	return true
+end
+local function isCF(v)
+	if typeof(v) == "CFrame" then return true end
+	if type(v) ~= "table" or rawget(v, "_isInst") == true then return false end
+	local ok, pos, look = pcall(function() return v.Position, v.LookVector end)
+	return ok and isVec3(pos) and isVec3(look)
+end
+local function sortedKeys(t)
+	local ks = {}
+	for k in pairs(t) do ks[#ks + 1] = k end
+	table.sort(ks, function(a, b)
+		local ta, tb = type(a), type(b)
+		if ta == "string" and tb == "string" then return a < b end
+		if ta == "string" then return true end
+		if tb == "string" then return false end
+		if ta == "number" and tb == "number" then return a < b end
+		if ta == "number" then return true end
+		if tb == "number" then return false end
+		return tostring(a) < tostring(b)
+	end)
+	return ks
+end
+local fmtEntries
+local function fmtVal(v, depth)
+	local tv = typeof(v)
+	if tv == "string" then return '"' .. string.sub(v, 1, 32) .. '"'
+	elseif tv == "number" then return numStr(v)
+	elseif tv == "boolean" then return tostring(v)
+	elseif tv == "Vector3" then return ("(%.2f, %.2f, %.2f)"):format(v.X, v.Y, v.Z)
+	elseif tv == "CFrame" then
+		local p, l = v.Position, v.LookVector
+		return ("pos(%.2f, %.2f, %.2f) look(%.2f, %.2f, %.2f)"):format(p.X, p.Y, p.Z, l.X, l.Y, l.Z)
+	elseif tv == "Instance" then
+		local ok, n = pcall(function() return v.Name end)
+		return "Instance:" .. tostring(ok and n or "?")
+	elseif type(v) == "table" then
+		if rawget(v, "_isInst") == true then
+			local ok, n = pcall(function() return v.Name end)
+			return "Instance:" .. tostring(ok and n or "?")
+		end
+		if isCF(v) then
+			local p, l = v.Position, v.LookVector
+			return ("pos(%.2f, %.2f, %.2f) look(%.2f, %.2f, %.2f)"):format(p.X, p.Y, p.Z, l.X, l.Y, l.Z)
+		end
+		if isVec3(v) then return ("(%.2f, %.2f, %.2f)"):format(v.X, v.Y, v.Z) end
+		if depth >= 1 then return "{...}" end
+		return "{" .. fmtEntries(v, depth + 1, 8) .. "}"
+	else return tv end
+end
+fmtEntries = function(t, valDepth, cap)
+	local ks = sortedKeys(t)
+	local parts = {}
+	for i, k in ipairs(ks) do
+		if i > cap then parts[#parts + 1] = "…" break end
+		parts[#parts + 1] = tostring(k) .. "=" .. fmtVal(t[k], valDepth)
+	end
+	return table.concat(parts, ", ")
+end
+local function deepStr(t)
+	return "{" .. fmtEntries(t, 0, 24) .. "}"
+end
+M.DeepStr = deepStr
+local function pickDeepArg(args)
+	local a1 = args[1]
+	if type(a1) == "table" and not isInst(a1) and not isVec3(a1) and not isCF(a1) then return a1 end
+	local a2 = args[2]
+	if type(a2) == "table" and not isInst(a2) and not isVec3(a2) and not isCF(a2) then return a2 end
+	return nil
 end
 local function fullName(inst)
 	local parts = {}
@@ -55,8 +146,55 @@ local function recordCall(self, method, args)
 	for i, a in ipairs(args) do if i <= 6 then parts[#parts + 1] = argStr(a) end end
 	table.insert(M.Recent, 1, method .. " " .. path .. " (" .. table.concat(parts, ", ") .. ")")
 	while #M.Recent > RECENT_CAP do table.remove(M.Recent) end
+	local okN, nm = pcall(function() return self.Name end)
+	local name = okN and tostring(nm) or ""
+	if name == "Fire" then M.FireSeen += 1 end
+	if DEEP_REMOTES[name] then
+		local tgt = pickDeepArg(args)
+		if tgt then
+			local okD, line = pcall(function() return deepStr(tgt) end)
+			if okD and line then
+				local list = M.Deep[name]
+				if not list then list = {} M.Deep[name] = list end
+				table.insert(list, 1, line)
+				while #list > DEEP_CAP do table.remove(list) end
+			end
+			if name == "Fire" then
+				pcall(function()
+					for k in pairs(tgt) do
+						local lk = string.lower(tostring(k))
+						for _, pat in ipairs(FIRE_KEY_PATS) do
+							if string.find(lk, pat, 1, true) then
+								local kn = tostring(k)
+								M.FireKeys[kn] = (M.FireKeys[kn] or 0) + 1
+								break
+							end
+						end
+					end
+				end)
+			end
+		end
+	end
 end
 M.RecordCall = recordCall
+local function recordHit(...)
+	if not M.Running then return end
+	local args = { ... }
+	local body = nil
+	local tgt = pickDeepArg(args)
+	if tgt then
+		local okD, line = pcall(function() return deepStr(tgt) end)
+		if okD then body = line end
+	end
+	if not body then
+		local parts = {}
+		for i, a in ipairs(args) do if i <= 4 then parts[#parts + 1] = argStr(a) end end
+		body = "(" .. table.concat(parts, ", ") .. ")"
+	end
+	table.insert(M.HitLines, 1, "HITCONFIRM " .. body)
+	while #M.HitLines > HIT_CAP do table.remove(M.HitLines) end
+end
+M.RecordHit = recordHit
 
 local REMOTE_CLASSES = { "RemoteEvent", "RemoteFunction", "UnreliableRemoteEvent", "BindableEvent", "BindableFunction" }
 local function isRemote(inst)
@@ -182,6 +320,25 @@ local function buildDump()
 		add(("REMOTE x%d %s"):format(r[2], r[1]))
 	end
 	if #rows == 0 then add("(まだ発射記録なし。撃つと貯まる)") end
+	if M.FireSeen > 0 then
+		local krows = {}
+		for k, c in pairs(M.FireKeys) do krows[#krows + 1] = { k, c } end
+		table.sort(krows, function(x, y) if x[2] ~= y[2] then return x[2] > y[2] end return x[1] < y[1] end)
+		local kp = {}
+		for _, r in ipairs(krows) do kp[#kp + 1] = r[1] .. " x" .. r[2] end
+		add("FIRE KEYS: " .. (#kp > 0 and table.concat(kp, ", ") or "(一致キーなし)"))
+	end
+	for _, nm in ipairs(DEEP_ORDER) do
+		local list = M.Deep[nm]
+		if list then
+			local lim = nm == "Fire" and 6 or 2
+			for i, l in ipairs(list) do
+				if i > lim then break end
+				add("DEEP " .. nm .. " " .. l)
+			end
+		end
+	end
+	for _, l in ipairs(M.HitLines) do add(l) end
 	for _, l in ipairs(M.Recent) do add("LOG " .. l) end
 	M.Dump = table.concat(L, "\n")
 	return M.Dump
@@ -216,6 +373,21 @@ end
 M.SetSpy = setSpy
 setSpy(true)
 
+local hitHooked = false
+local function hookHitConfirm()
+	if hitHooked then return end
+	pcall(function()
+		local rs = game:GetService("ReplicatedStorage")
+		local remotes = rs and rs:FindFirstChild("Remotes")
+		local hc = remotes and remotes:FindFirstChild("HitConfirm")
+		if hc and hc:IsA("RemoteEvent") then
+			hc.OnClientEvent:Connect(function(...) recordHit(...) end)
+			hitHooked = true
+		end
+	end)
+end
+hookHitConfirm()
+
 local gui, bodyLabel, spyLabel, scrollFrame = nil, nil, nil, nil
 local function setBody(txt)
 	if not bodyLabel then return end
@@ -231,6 +403,7 @@ local function setBody(txt)
 	if scrollFrame then scrollFrame.CanvasSize = UDim2.new(0, 0, 0, h + 12) end
 end
 local function refreshPanel()
+	hookHitConfirm()
 	local txt = buildDump()
 	if bodyLabel then setBody(txt) end
 	return txt
