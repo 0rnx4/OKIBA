@@ -474,7 +474,7 @@ local function sampleVel(p, root)
 	local now = os.clock()
 	local st = V5.velTrack[p]
 	if not st then
-		st = { buf = {}, v = Vector3.new(0, 0, 0), seeded = false, cad = 0, lx = pos.X, ly = pos.Y, lz = pos.Z, cx = pos.X, cy = pos.Y, cz = pos.Z, ct = now, px = nil, py = nil, pz = nil, pt = nil }
+		st = { buf = {}, v = Vector3.new(0, 0, 0), seeded = false, cad = 0, lt = now, lx = pos.X, ly = pos.Y, lz = pos.Z, cx = pos.X, cy = pos.Y, cz = pos.Z, ct = now, px = nil, py = nil, pz = nil, pt = nil }
 		st.buf[1] = { x = pos.X, y = pos.Y, z = pos.Z, at = now }
 		V5.velTrack[p] = st
 		return st.v
@@ -489,6 +489,8 @@ local function sampleVel(p, root)
 		st.v = Vector3.new(0, 0, 0)
 		st.seeded = false
 		st.cad = 0
+		st.lt = now
+		st.ox, st.oy, st.oz, st.otm = nil, nil, nil, nil
 		st.cx, st.cy, st.cz, st.ct = pos.X, pos.Y, pos.Z, now
 		st.px, st.py, st.pz, st.pt = nil, nil, nil, nil
 		return st.v
@@ -518,9 +520,14 @@ local function sampleVel(p, root)
 		end
 	else
 		local idleFor = now - st.ct
-		local thr = math.max(0.12, math.min(st.cad * 2.5, 0.3))
-		if idleFor > thr then st.v = st.v * 0.6 end
+		local cad = st.cad > 0 and st.cad or 0.08
+		local hold = math.max(0.08, math.min(cad * 1.5, 0.375))
+		if idleFor > hold then
+			local dtc = now - (st.lt or now)
+			if dtc > 0 then st.v = st.v * math.exp(-dtc / 0.12) end
+		end
 	end
+	st.lt = now
 	return st.v
 end
 S._sampleVel = sampleVel
@@ -618,19 +625,38 @@ S._cache = cache
 S._refreshCache = refreshCache
 S._markDirty = function() trackDirty = true end
 
-local function leadFor(pingSec, pred, cadence)
-	local lead = 0.09 + (cadence or 0) * 0.5 + pingSec * 0.5 + (pred - 10) * 0.005
-	if lead < 0 then lead = 0 elseif lead > 0.45 then lead = 0.45 end
+local function leadFor(pred)
+	local lead = pred * 0.006
+	if lead < 0 then lead = 0 elseif lead > 0.15 then lead = 0.15 end
 	return lead
 end
 S._leadFor = leadFor
 
+local PRED_OFF_CAP = 2.5
+local PRED_SMOOTH_TAU = 0.04
 local function predictedPos(part, plr)
 	local pos = part.Position
 	local st = plr and V5.velTrack[plr]
 	if st and st.v.Magnitude >= 0.1 then
-		return pos + st.v * leadFor(getPing(), S.AimPred, st.cad)
+		local off = st.v * leadFor(S.AimPred)
+		local om = off.Magnitude
+		if om > PRED_OFF_CAP then off = off * (PRED_OFF_CAP / om) end
+		local now = os.clock()
+		if st.ox then
+			local dt = now - (st.otm or now)
+			if dt > 0 then
+				local a = 1 - math.exp(-dt / PRED_SMOOTH_TAU)
+				st.ox = st.ox + (off.X - st.ox) * a
+				st.oy = st.oy + (off.Y - st.oy) * a
+				st.oz = st.oz + (off.Z - st.oz) * a
+			end
+		else
+			st.ox, st.oy, st.oz = off.X, off.Y, off.Z
+		end
+		st.otm = now
+		return Vector3.new(pos.X + st.ox, pos.Y + st.oy, pos.Z + st.oz)
 	end
+	if st then st.ox, st.oy, st.oz, st.otm = nil, nil, nil, nil end
 	return pos
 end
 S._predict = predictedPos
@@ -862,7 +888,7 @@ local function aimRotate(cam, pos, dt)
 	if dv.Magnitude <= 0.1 then return end
 	local cur = cam.CFrame.LookVector
 	local ang = bendAngleDeg(cur, dv)
-	if ang < 0.005 then return end
+	if ang < 0.3 then return end
 	if ang < 2 then
 		cam.CFrame = CFrame.lookAt(cam.CFrame.Position, pos)
 		return
@@ -1835,7 +1861,7 @@ local function loadConfig()
 	if S.AimPart ~= "頭" and S.AimPart ~= "胸" and S.AimPart ~= "中心" then S.AimPart = "胸" end
 	S.AimSmooth = math.clamp(S.AimSmooth, 3, 100)
 	S.AimFov = math.clamp(S.AimFov, 40, 500)
-	S.AimPred = math.clamp(S.AimPred, 0, 30)
+	S.AimPred = math.clamp(S.AimPred, 0, 20)
 	S.TriggerDelay = math.clamp(S.TriggerDelay, 0, 300)
 	S.TrigFov = math.clamp(S.TrigFov, 10, 300)
 	S.KnifeRange = math.clamp(S.KnifeRange, 6, 25)
@@ -1964,7 +1990,7 @@ local function buildOsageUI()
 	regElem(TabCombat:Slider("速さ", { Flag = "fc_aim_smooth", Min = 3, Max = 100, Default = 70, Suffix = " %", Desc = "大きいほどカメラが速く敵に吸着する", Callback = function(v) S.AimSmooth = v end }), "fc_aim_smooth")
 	regElem(TabCombat:Slider("狙う範囲", { Flag = "fc_aim_fov", Min = 40, Max = 500, Default = 170, Suffix = " px", Desc = "画面の真ん中からこの範囲にいる敵だけを狙う", Callback = function(v) S.AimFov = v end }), "fc_aim_fov")
 	regElem(TabCombat:Dropdown("狙う場所", { Flag = "fc_aim_part", Options = { "頭", "胸", "中心" }, Default = "胸", Callback = function(v) S.AimPart = v end }), "fc_aim_part")
-	regElem(TabCombat:Slider("移動予測の強さ", { Flag = "fc_aim_pred", Min = 0, Max = 30, Default = 10, Desc = "走ってる敵の少し先を狙う強さ", Callback = function(v) S.AimPred = v end }), "fc_aim_pred")
+	regElem(TabCombat:Slider("移動予測の強さ", { Flag = "fc_aim_pred", Min = 0, Max = 20, Default = 10, Desc = "走ってる敵の少し先を狙う強さ", Callback = function(v) S.AimPred = v end }), "fc_aim_pred")
 	TabCombat:Section("発射")
 	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("照準が合ったら自動で撃つ", { Flag = "fc_trigger", Default = false, Desc = "敵に吸着して、照準が合った瞬間に自動で撃つ。ゲームのオートファイアが入ってる時はそっちが撃つ", Callback = function(v) S.Trigger = v end }), "fc_trigger")
 	regElem(TabCombat:Slider("自動で撃つ範囲", { Flag = "fc_trig_fov", Min = 10, Max = 300, Default = 60, Suffix = " px", Desc = "照準の真ん中からこの範囲に敵が入ったら撃つ", Callback = function(v) S.TrigFov = v end }), "fc_trig_fov")
