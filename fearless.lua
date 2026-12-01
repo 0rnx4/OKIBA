@@ -132,7 +132,7 @@ local function partOf(char, name)
 	return nil
 end
 
-local V5 = { los = 0, losA = 0, lockSince = 0, lockSeen = 0, draw = 0, capVim = nil, velTrack = {}, lastHit = {}, partOrder = { "頭", "胸", "中心" }, losFilter = {} }
+local V5 = { los = 0, losA = 0, lockSince = 0, lockSeen = 0, draw = 0, capVim = nil, velTrack = {}, lastHit = {}, partOrder = { "頭", "胸", "中心" }, losFilter = {}, smokeF = nil, hitFor = nil }
 local function partFor(char, hum, name)
 	if name == "頭" then
 		return headOf(char) or rootOf(char, hum)
@@ -150,6 +150,30 @@ end
 local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
 
+local function smokeFolder()
+	local f = V5.smokeF
+	if f and f.Parent == Workspace then return f end
+	local nf = Workspace:FindFirstChild("Smokes")
+	V5.smokeF = nf
+	return nf
+end
+
+local function isSmokeHit(inst)
+	if not inst then return false end
+	local sf = V5.smokeF
+	local cur = inst
+	for _ = 1, 12 do
+		if not cur then break end
+		if sf and cur == sf then return true end
+		local okP, par = pcall(function() return cur.Parent end)
+		if not okP then break end
+		cur = par
+	end
+	local okN, nm = pcall(function() return inst.Name end)
+	if okN and type(nm) == "string" and string.find(string.lower(nm), "smoke", 1, true) then return true end
+	return false
+end
+
 local function losClear(fromPos, targetChar, targetPart, aimPrio)
 	if aimPrio then
 		V5.losA += 1
@@ -159,22 +183,43 @@ local function losClear(fromPos, targetChar, targetPart, aimPrio)
 		if V5.los > 8 then return false end
 	end
 	local cam = Workspace.CurrentCamera
-	if not cam then return true end
-	local origin = cam.CFrame.Position
+	local origin = fromPos
+	if not origin then
+		if not cam then return true end
+		origin = cam.CFrame.Position
+	end
 	local dir = targetPart.Position - origin
 	local dist = dir.Magnitude
 	if dist < 1 then return true end
+	local unit = dir.Unit
 	for i = #V5.losFilter, 1, -1 do V5.losFilter[i] = nil end
 	local mc = LP.Character
 	if mc then V5.losFilter[#V5.losFilter + 1] = mc end
 	if targetChar then V5.losFilter[#V5.losFilter + 1] = targetChar end
+	local sf = smokeFolder()
+	if sf then V5.losFilter[#V5.losFilter + 1] = sf end
 	rayParams.FilterDescendantsInstances = V5.losFilter
-	local ok, hit = pcall(function()
-		return Workspace:Raycast(origin, dir.Unit * (dist - 1), rayParams)
-	end)
-	if not ok then return true end
-	return hit == nil
+	local cur = origin
+	local remain = dist - 1
+	for skip = 0, 3 do
+		local ok, hit = pcall(function()
+			return Workspace:Raycast(cur, unit * remain, rayParams)
+		end)
+		if not ok then return true end
+		if not hit then return true end
+		if skip < 3 and hit.Position and isSmokeHit(hit.Instance) then
+			local adv = (hit.Position - cur).Magnitude + 0.15
+			if adv >= remain then return true end
+			cur = hit.Position + unit * 0.15
+			remain -= adv
+		else
+			return false
+		end
+	end
+	return false
 end
+S._losClear = losClear
+S._smokeFolder = smokeFolder
 S._losAUsed = function() return V5.losA end
 S._losReset = function() V5.los = 0 V5.losA = 0 end
 
@@ -891,10 +936,11 @@ local function onHitConfirm(data)
 end
 local function connectHitConfirm()
 	if hitConfirmConn then
-		if hitConfirmRemote and hitConfirmRemote.Parent ~= nil then return true end
+		if hitConfirmRemote and hitConfirmRemote.Parent ~= nil and V5.hitFor == hitConfirmRemote then return true end
 		pcall(function() hitConfirmConn:Disconnect() end)
 		hitConfirmConn = nil
 		S._hitConfirmLive = false
+		V5.hitFor = nil
 		hitConfirmRemote = nil
 	end
 	if not hitConfirmRemote then resolveRemotes(false) end
@@ -904,6 +950,7 @@ local function connectHitConfirm()
 	end)
 	if ok and hitConfirmConn then
 		conns[#conns + 1] = hitConfirmConn
+		V5.hitFor = hitConfirmRemote
 		S._hitConfirmLive = true
 		return true
 	end
@@ -1210,6 +1257,14 @@ local function loadConfig()
 		local v = data[k]
 		if v ~= nil and type(v) == type(S[k]) then S[k] = v end
 	end
+	if S.AimPart ~= "頭" and S.AimPart ~= "胸" and S.AimPart ~= "中心" then S.AimPart = "頭" end
+	S.AimSmooth = math.clamp(S.AimSmooth, 3, 100)
+	S.AimFov = math.clamp(S.AimFov, 40, 500)
+	S.AimPred = math.clamp(S.AimPred, 0, 30)
+	S.TriggerDelay = math.clamp(S.TriggerDelay, 0, 300)
+	S.TrigFov = math.clamp(S.TrigFov, 10, 300)
+	S.KnifeRange = math.clamp(S.KnifeRange, 6, 25)
+	S.CamFov = math.clamp(S.CamFov, 70, 120)
 	return true
 end
 S._saveConfig = saveConfig
@@ -1371,8 +1426,9 @@ conn(RunService.Heartbeat, function(dt)
 	maintAcc += dt
 	if maintAcc >= 0.5 then
 		maintAcc = 0
-		if not hitConfirmRemote then pcall(function() resolveRemotes(false) end) end
-		if not S._hitConfirmLive then pcall(connectHitConfirm) end
+		if not hitConfirmRemote or hitConfirmRemote.Parent == nil then pcall(function() resolveRemotes(false) end) end
+		if not S._hitConfirmLive or V5.hitFor ~= hitConfirmRemote then pcall(connectHitConfirm) end
+		if not fbGui and not uiOk then pcall(buildFallbackUI) end
 	end
 end)
 
