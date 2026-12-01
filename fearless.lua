@@ -25,11 +25,11 @@ end
 
 local S = {
 	Running = true,
-	AimFov = 170, AimPart = "頭", AimPred = 10,
+	AimFov = 170, AimPart = "頭", AimPred = 10, PredAccel = false,
 	TeamCheck = true, WallCheck = true, SpawnGuard = true, FovCircle = true, TargetPriority = "画面中央",
 	Silent = false, SilentHit = 90, SilentAngle = 25, SilentAssist = true,
 	Trigger = false, TriggerDelay = 30, TriggerRange = 800,
-	Rapid = false, RapidRate = 45, NoRecoil = false, NoSpread = false,
+	Rapid = false, RapidRate = 45, RapidAuto = true, NoRecoil = false, NoSpread = false,
 	Hitbox = false, HitboxSize = 4, HitboxPart = "頭",
 	Knife = false, KnifeRange = 14,
 	Esp = false, EspName = true, EspHp = true, EspDist = true, EspWeapon = true, EspDot = true, EspAgent = false,
@@ -51,7 +51,7 @@ local function xcall(fn, ...)
 	local ok, err = pcall(fn, ...)
 	if not ok then
 		local e = tostring(err)
-		if S._errs[#S._errs] ~= e then S._errs[#S._errs + 1] = e end
+		if #S._errs < 64 and S._errs[#S._errs] ~= e then S._errs[#S._errs + 1] = e end
 	end
 	return ok
 end
@@ -145,7 +145,7 @@ local function partOf(char, name)
 end
 
 local losClear
-local V5 = { los = 0, rot = 0, lockSince = 0, draw = 0, capVim = nil, velEma = {}, lastHit = {}, partOrder = { "頭", "胸", "中心" }, losFilter = {} }
+local V5 = { los = 0, losB = 0, rot = 0, lockSince = 0, draw = 0, capVim = nil, hookFn = nil, velEma = {}, lastHit = {}, lastDmg = {}, oneShot = 40, rapidWpn = { Classic = 120, Stinger = 70, AK = 90, Phantom = 80, Bulldog = 110 }, partOrder = { "頭", "胸", "中心" }, losFilter = {} }
 local function partFor(char, hum, name)
 	if name == "頭" then
 		return headOf(char) or rootOf(char, hum)
@@ -160,22 +160,22 @@ local function aimPartOf(char, hum)
 	return partFor(char, hum, S.AimPart)
 end
 
-local function visiblePartOf(char, hum, camPos, full, forceLos)
+local function visiblePartOf(char, hum, camPos, full, forceLos, prio)
 	local chosen = S.AimPart
 	if not forceLos and not S.WallCheck then return partFor(char, hum, chosen), chosen end
 	if full == false then
 		V5.rot += 1
 		local name = V5.partOrder[((V5.rot - 1) % 3) + 1]
 		local part = partFor(char, hum, name)
-		if part and losClear(camPos, char, part) then return part, name end
+		if part and losClear(camPos, char, part, prio) then return part, name end
 		return nil, nil
 	end
 	local first = partFor(char, hum, chosen)
-	if first and losClear(camPos, char, first) then return first, chosen end
+	if first and losClear(camPos, char, first, prio) then return first, chosen end
 	for _, name in ipairs(V5.partOrder) do
 		if name ~= chosen then
 			local part = partFor(char, hum, name)
-			if part and part ~= first and losClear(camPos, char, part) then
+			if part and part ~= first and losClear(camPos, char, part, prio) then
 				return part, name
 			end
 		end
@@ -288,10 +288,18 @@ local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
 
 S._losUsed = function() return V5.los end
+S._losBUsed = function() return V5.losB end
+S._oneShot = function() return V5.oneShot end
+S._lastDmg = V5.lastDmg
 S._losReset = function() V5.los = 0 end
-losClear = function(fromPos, targetChar, targetPart)
-	V5.los += 1
-	if V5.los > 8 then return false end
+losClear = function(fromPos, targetChar, targetPart, prio)
+	if prio then
+		V5.losB += 1
+		if V5.losB > 4 then return false end
+	else
+		V5.los += 1
+		if V5.los > 8 then return false end
+	end
 	local cam = Workspace.CurrentCamera
 	if not cam then return true end
 	local origin = cam.CFrame.Position
@@ -337,38 +345,38 @@ local function getInset()
 	if ok and ins then insetCache = ins end
 	return insetCache
 end
-local centerMemo, centerMemoCam, centerMemoVpX, centerMemoVpY, centerMemoAt = nil, nil, -1, -1, 0
+local centerMemoT = {}
 local function screenCenter(cam)
 	local vp = cam.ViewportSize
 	local now = os.clock()
-	if centerMemo and centerMemoCam == cam and centerMemoVpX == vp.X and centerMemoVpY == vp.Y and now - centerMemoAt < 1 then
-		return centerMemo
+	if centerMemoT.v and centerMemoT.cam == cam and centerMemoT.x == vp.X and centerMemoT.y == vp.Y and now - centerMemoT.at < 1 then
+		return centerMemoT.v
 	end
 	local ins = getInset()
-	centerMemo = Vector2.new(vp.X / 2, vp.Y / 2 + ins.Y / 2)
-	centerMemoCam, centerMemoVpX, centerMemoVpY, centerMemoAt = cam, vp.X, vp.Y, now
-	return centerMemo
+	centerMemoT.v = Vector2.new(vp.X / 2, vp.Y / 2 + ins.Y / 2)
+	centerMemoT.cam, centerMemoT.x, centerMemoT.y, centerMemoT.at = cam, vp.X, vp.Y, now
+	return centerMemoT.v
 end
 S._center = screenCenter
 S._headOf = headOf
 S._rootOf = rootOf
 
-local toolCache, toolCacheAt = nil, 0
+local toolCacheT = {}
 local function equippedTool()
 	local now = os.clock()
-	if toolCache and now - toolCacheAt < 0.3 then
-		local ok, par = pcall(function() return toolCache.Parent end)
-		if ok and par == LP.Character then return toolCache end
-		toolCache = nil
+	if toolCacheT.v and now - (toolCacheT.at or 0) < 0.3 then
+		local ok, par = pcall(function() return toolCacheT.v.Parent end)
+		if ok and par == LP.Character then return toolCacheT.v end
+		toolCacheT.v = nil
 	end
-	toolCacheAt = now
+	toolCacheT.at = now
 	local char = LP.Character
 	if char then
 		for _, v in ipairs(char:GetChildren()) do
-			if v:IsA("Tool") then toolCache = v return v end
+			if v:IsA("Tool") then toolCacheT.v = v return v end
 		end
 	end
-	toolCache = nil
+	toolCacheT.v = nil
 	return nil
 end
 
@@ -453,28 +461,33 @@ local function entryInvalid(e, now)
 	if not hum or not char or hum.Health <= 0 then return true end
 	if e.p.Character ~= char then return true end
 	if e.p:GetAttribute("Alive") == false then return true end
+	if e.p:GetAttribute("Invincible") == true then return true end
 	if spawnProtected(char) then return true end
 	return false
 end
 
 local function refreshCache(force)
 	local now = os.clock()
-	if not force and now - cache.at < 0.05 then return end
 	local full = force or trackDirty or (now - cache.fullAt >= 0.25)
+	if not full and now - cache.at < 0.05 then return end
 	cache.at = now
 	local _, _, myHrp = myChar()
 	if not full then
 		local list = cache.list
+		local pruned = false
 		for i = #list, 1, -1 do
 			local e = list[i]
 			if entryInvalid(e, now) then
 				cache.hp[e.p] = nil
+				V5.velEma[e.p] = nil
 				table.remove(list, i)
+				pruned = true
 			else
 				e.dist = myHrp and (e.hrp.Position - myHrp.Position).Magnitude or 0
 				noteHp(e.p, effHpOf(e.char, e.hum), now)
 			end
 		end
+		if pruned then trackDirty = true end
 		return
 	end
 	cache.fullAt = now
@@ -513,12 +526,40 @@ local function emaVel(p, raw)
 end
 S._emaVel = emaVel
 S._velEma = V5.velEma
+local function accelUpdate(p, emaNow, dt)
+	local e = V5.velEma[p]
+	if not e then V5.velEma[p] = { v = emaNow, at = 0, pv = emaNow } return nil end
+	if not e.pv then e.pv = emaNow return nil end
+	if not dt or dt < 0.004 then return e.acc end
+	local ax = (emaNow.X - e.pv.X) / dt
+	local ay = (emaNow.Y - e.pv.Y) / dt
+	local az = (emaNow.Z - e.pv.Z) / dt
+	local am = math.sqrt(ax * ax + ay * ay + az * az)
+	if am > 160 then
+		local s = 160 / am
+		ax, ay, az = ax * s, ay * s, az * s
+	end
+	if e.acc then
+		e.acc = Vector3.new(e.acc.X + (ax - e.acc.X) * 0.25, e.acc.Y + (ay - e.acc.Y) * 0.25, e.acc.Z + (az - e.acc.Z) * 0.25)
+	else
+		e.acc = Vector3.new(ax, ay, az)
+	end
+	e.pv = emaNow
+	return e.acc
+end
+S._accelUpdate = accelUpdate
+S._accelOf = function(p) local e = V5.velEma[p] return e and e.acc or nil end
 local function emaVelFrame(p, raw)
 	local now = os.clock()
 	local e = V5.velEma[p]
 	if e and now - e.at < 0.008 then return e.v end
-	if e then e.at = now end
-	return emaVel(p, raw)
+	local nv = emaVel(p, raw)
+	e = V5.velEma[p]
+	local dtA = e._lt and (now - e._lt) or 0
+	e.at = now
+	e._lt = now
+	accelUpdate(p, nv, dtA)
+	return nv
 end
 local function predictedPos(part, hum, plr)
 	local pos = part.Position
@@ -531,7 +572,18 @@ local function predictedPos(part, hum, plr)
 	end
 	if vel and vel.Magnitude >= 0.1 then
 		if plr then vel = emaVelFrame(plr, vel) end
-		return pos + vel * leadFor(getPing(), S.AimPred)
+		local lead = leadFor(getPing(), S.AimPred)
+		local base = pos + vel * lead
+		if plr and S.PredAccel then
+			local e = V5.velEma[plr]
+			if e and e.acc then
+				local at = e.acc * (0.5 * lead * lead)
+				local cap = (vel * lead).Magnitude * 0.3
+				if at.Magnitude > cap then at = at.Unit * cap end
+				base = base + at
+			end
+		end
+		return base
 	end
 	return pos
 end
@@ -563,7 +615,11 @@ local function pickTarget()
 			end
 		end
 	end
-	local best, bestE, bestPart, bestScore, bestD2 = nil, nil, nil, math.huge, nil
+	if S.TargetPriority == "とどめ優先" then
+		local myW = weaponOf(LP.Character)
+		V5.oneShot = (myW and V5.lastDmg[myW]) or 40
+	end
+	local cand1, cand1Score, cand1D2, cand2, cand2Score, cand2D2 = nil, math.huge, nil, nil, math.huge, nil
 	for _, e in ipairs(cache.list) do
 		local base = aimPartOf(e.char, e.hum)
 		if base then
@@ -572,28 +628,41 @@ local function pickTarget()
 			if onScreen then
 				local dx, dy = sp.X - center.X, sp.Y - center.Y
 				local d2 = math.sqrt(dx * dx + dy * dy)
-				if d2 <= S.AimFov then
-					local score
-					if S.TargetPriority == "近い順" then
-						score = e.dist
-					elseif S.TargetPriority == "体力低い順" then
-						score = effHpOf(e.char, e.hum)
+				local radius = S.AimFov
+				local score
+				if S.TargetPriority == "近い順" then
+					score = e.dist
+				elseif S.TargetPriority == "体力低い順" then
+					score = effHpOf(e.char, e.hum)
+				elseif S.TargetPriority == "とどめ優先" then
+					if effHpOf(e.char, e.hum) <= V5.oneShot then
+						radius = S.AimFov * 1.2
+						score = d2 - 1000000
 					else
 						score = d2
 					end
-					if score < bestScore then
-						local part = visiblePartOf(e.char, e.hum, camPos, false)
-						if part then
-							best, bestE, bestPart, bestScore, bestD2 = e.p, e, part, score, d2
-						end
+				else
+					score = d2
+				end
+				if d2 <= radius then
+					if score < cand1Score then
+						cand2, cand2Score, cand2D2 = cand1, cand1Score, cand1D2
+						cand1, cand1Score, cand1D2 = e, score, d2
+					elseif score < cand2Score then
+						cand2, cand2Score, cand2D2 = e, score, d2
 					end
 				end
 			end
 		end
 	end
-	if best and bestE and S.WallCheck then
-		local up = visiblePartOf(bestE.char, bestE.hum, camPos, true)
-		if up then bestPart = up else return nil, nil, nil end
+	local best, bestPart, bestD2 = nil, nil, nil
+	if cand1 then
+		local part = visiblePartOf(cand1.char, cand1.hum, camPos, true)
+		if part then best, bestPart, bestD2 = cand1.p, part, cand1D2 end
+	end
+	if not best and cand2 then
+		local part = visiblePartOf(cand2.char, cand2.hum, camPos, true)
+		if part then best, bestPart, bestD2 = cand2.p, part, cand2D2 end
 	end
 	if best and S.Locked and best ~= S.Locked and os.clock() - V5.lockSince < 0.12 then
 		for _, e in ipairs(cache.list) do
@@ -605,7 +674,10 @@ local function pickTarget()
 					if onScreen then
 						local dx, dy = sp.X - center.X, sp.Y - center.Y
 						local d2 = math.sqrt(dx * dx + dy * dy)
-						if d2 <= S.AimFov * 1.35 then return e.p, base, d2 end
+						if d2 <= S.AimFov * 1.35 then
+							local part = visiblePartOf(e.char, e.hum, camPos, true)
+							if part then return e.p, part, d2 end
+						end
 					end
 				end
 				break
@@ -751,6 +823,61 @@ local function smoothAlpha(dt)
 end
 S._smoothAlpha = smoothAlpha
 
+local function trigCross(p0, p1, c, r)
+	local dx, dy = p1.X - p0.X, p1.Y - p0.Y
+	local fx, fy = p0.X - c.X, p0.Y - c.Y
+	local a = dx * dx + dy * dy
+	if a < 1e-9 then return (fx * fx + fy * fy) <= r * r end
+	local t = -(fx * dx + fy * dy) / a
+	if t < 0 then t = 0 elseif t > 1 then t = 1 end
+	local px, py = fx + dx * t, fy + dy * t
+	return (px * px + py * py) <= r * r
+end
+S._trigCross = trigCross
+
+local function rotateCamToward(cam, pos, dt)
+	local dv = pos - cam.CFrame.Position
+	if dv.Magnitude <= 0.1 then return end
+	local ang = bendAngleDeg(cam.CFrame.LookVector, dv)
+	local maxDeg = math.min(600 * dt, 12)
+	if ang > maxDeg then
+		local f = maxDeg / ang
+		local cur = cam.CFrame.LookVector
+		local nd = cur * (1 - f) + dv.Unit * f
+		if nd.Magnitude > 1e-4 then
+			cam.CFrame = CFrame.lookAt(cam.CFrame.Position, cam.CFrame.Position + nd.Unit)
+		end
+	elseif ang > 0.01 then
+		cam.CFrame = CFrame.lookAt(cam.CFrame.Position, pos)
+	end
+end
+S._rotateCamToward = rotateCamToward
+
+local function assistAcquire(dt, cam)
+	refreshCache(false)
+	local center = screenCenter(cam)
+	local bestP, bestPart, bestD2 = nil, nil, math.huge
+	for _, e in ipairs(cache.list) do
+		local base = aimPartOf(e.char, e.hum)
+		if base then
+			local pos = predictedPos(base, e.hum, e.p)
+			local sp, onScreen = cam:WorldToViewportPoint(pos)
+			if onScreen then
+				local dx, dy = sp.X - center.X, sp.Y - center.Y
+				local d2 = math.sqrt(dx * dx + dy * dy)
+				if d2 <= S.AimFov * 1.35 and d2 < bestD2 then
+					bestP, bestPart, bestD2 = e.p, base, d2
+				end
+			end
+		end
+	end
+	if bestP and bestPart then
+		local pos = predictedPos(bestPart, alive(bestP), bestP)
+		rotateCamToward(cam, pos, dt)
+	end
+end
+S._assistAcquire = assistAcquire
+
 local function aimStep(dt)
 	local cam = Workspace.CurrentCamera
 	if not cam then return end
@@ -803,7 +930,7 @@ local function aimStep(dt)
 		end
 		S.Locked = p
 		S.Target = p
-		if S.Aimbot and not S.Silent then
+		if S.Aimbot and not (S.Silent and S.SilentAssist) then
 			local pos = predictedPos(part, alive(p), p)
 			local goal = CFrame.lookAt(cam.CFrame.Position, pos)
 			cam.CFrame = cam.CFrame:Lerp(goal, smoothAlpha(dt))
@@ -813,33 +940,36 @@ local function aimStep(dt)
 			if hum then
 				local pos = predictedPos(part, hum, p)
 				local dv = pos - cam.CFrame.Position
-				if dv.Magnitude > 0.1 then
-					local ang = bendAngleDeg(cam.CFrame.LookVector, dv)
-					if ang > S.SilentAngle then
-						local maxDeg = 600 * dt
-						if ang > maxDeg then
-							local f = maxDeg / ang
-							local cur = cam.CFrame.LookVector
-							local nd = cur * (1 - f) + dv.Unit * f
-							if nd.Magnitude > 1e-4 then
-								cam.CFrame = CFrame.lookAt(cam.CFrame.Position, cam.CFrame.Position + nd.Unit)
-							end
-						else
-							local goal = CFrame.lookAt(cam.CFrame.Position, pos)
-							cam.CFrame = cam.CFrame:Lerp(goal, smoothAlpha(dt))
-						end
-					end
+				if dv.Magnitude > 0.1 and bendAngleDeg(cam.CFrame.LookVector, dv) > S.SilentAngle then
+					rotateCamToward(cam, pos, dt)
 				end
 			end
 		end
 		local nowA = os.clock()
 		local gaf = (S.Trigger or S.AutoFire) and gameAutoFire() or false
-		if S.Trigger and d2 and d2 <= TRIGGER_PX and not gaf then
-			local tool = equippedTool()
-			if (not tool) or toolIsGun(tool) then
-				if nowA - lastTrigger >= (S.TriggerDelay / 1000) then
-					lastTrigger = nowA
-					fireOnce()
+		if S.Trigger and not gaf then
+			local fire = false
+			if d2 and d2 <= TRIGGER_PX then
+				fire = true
+			else
+				local cPos = part.Position
+				local sp0, on0 = cam:WorldToViewportPoint(cPos)
+				if on0 then
+					local velW = part.AssemblyLinearVelocity
+					if velW and velW.Magnitude >= 0.1 then
+						velW = emaVelFrame(p, velW)
+						local sp1, on1 = cam:WorldToViewportPoint(cPos + velW * (S.TriggerDelay / 1000))
+						if on1 and trigCross(sp0, sp1, screenCenter(cam), TRIGGER_PX) then fire = true end
+					end
+				end
+			end
+			if fire then
+				local tool = equippedTool()
+				if (not tool) or toolIsGun(tool) then
+					if nowA - lastTrigger >= (S.TriggerDelay / 1000) then
+						lastTrigger = nowA
+						fireOnce()
+					end
 				end
 			end
 		end
@@ -851,6 +981,10 @@ local function aimStep(dt)
 		end
 	else
 		S.Locked = nil
+		S.Target = nil
+		if S.Silent and S.SilentAssist then
+			assistAcquire(dt, cam)
+		end
 	end
 end
 
@@ -914,6 +1048,10 @@ local function onHitConfirm(data)
 	if type(data) ~= "table" then return end
 	S._lastHit = data
 	local now = os.clock()
+	if type(data.damage) == "number" then
+		local myW = weaponOf(LP.Character)
+		if myW then V5.lastDmg[myW] = data.damage end
+	end
 	if type(data.damage) == "number" and vec3Like(data.position) then
 		local bestP, bestD = nil, 6
 		for _, e in ipairs(cache.list) do
@@ -932,7 +1070,13 @@ local function onHitConfirm(data)
 	if killed then S._killmarkAt = now end
 end
 local function connectHitConfirm()
-	if hitConfirmConn then return true end
+	if hitConfirmConn then
+		if hitConfirmRemote and hitConfirmRemote.Parent ~= nil then return true end
+		pcall(function() hitConfirmConn:Disconnect() end)
+		hitConfirmConn = nil
+		S._hitConfirmLive = false
+		hitConfirmRemote = nil
+	end
 	if not hitConfirmRemote then resolveRemotes(false) end
 	if not hitConfirmRemote then return false end
 	local ok = pcall(function()
@@ -973,7 +1117,8 @@ local function bendFire(self, args)
 	if math.random(1, 100) > S.SilentHit then return false end
 	local hum = alive(S.Locked)
 	if not hum then return false end
-	local part = visiblePartOf(S.Locked.Character, hum, nil, true, true)
+	V5.losB = 0
+	local part = visiblePartOf(S.Locked.Character, hum, nil, true, true, true)
 	if not part then return false end
 	local pos = predictedPos(part, hum, S.Locked)
 	local d = pos - t.origin
@@ -995,7 +1140,7 @@ local function installSilent()
 		oldNamecall = mt.__namecall
 		if not oldNamecall then return end
 		setreadonly(mt, false)
-		mt.__namecall = newcclosure(function(self, ...)
+		V5.hookFn = newcclosure(function(self, ...)
 			local method = getnamecallmethod()
 			if (method == "FireServer" or method == "InvokeServer") and S.Running and S.Silent then
 				local rargs = { ... }
@@ -1006,6 +1151,7 @@ local function installSilent()
 			end
 			return oldNamecall(self, ...)
 		end)
+		mt.__namecall = V5.hookFn
 		setreadonly(mt, true)
 		silentHooked = true
 	end)
@@ -1018,11 +1164,21 @@ task.spawn(function()
 end)
 
 local lastRapid = 0
+S._rapidWpn = V5.rapidWpn
+local function rapidInterval()
+	if S.RapidAuto then
+		local w = weaponOf(LP.Character)
+		if w and V5.rapidWpn[w] then return V5.rapidWpn[w] / 1000 end
+	end
+	return S.RapidRate / 1000
+end
+S._rapidInterval = rapidInterval
 local function rapidStep(now)
 	if not S.Rapid or not firing then return end
+	if gameAutoFire() then return end
 	local tool = equippedTool()
 	if tool and not toolIsGun(tool) then return end
-	if now - lastRapid >= (S.RapidRate / 1000) then
+	if now - lastRapid >= rapidInterval() then
 		lastRapid = now
 		fireOnce()
 	end
@@ -1080,13 +1236,15 @@ local function noRecoilCamStep()
 end
 
 local sizeSaved = {}
-local massSaved = {}
 local function sizeApply(part, size)
 	if not part then return end
 	if not sizeSaved[part] then
-		sizeSaved[part] = part.Size
+		local rec = { size = part.Size }
 		local okM, mv = pcall(function() return part.Massless end)
-		if okM then massSaved[part] = mv end
+		if okM then rec.mass = mv end
+		local okC, cv = pcall(function() return part.CanCollide end)
+		if okC then rec.coll = cv end
+		sizeSaved[part] = rec
 	end
 	local want = Vector3.new(size, size, size)
 	if part.Size ~= want then
@@ -1096,14 +1254,14 @@ local function sizeApply(part, size)
 	end
 end
 local function sizeRestoreAll()
-	for part, sz in pairs(sizeSaved) do
+	for part, rec in pairs(sizeSaved) do
 		if part and part.Parent then
-			pcall(function() part.Size = sz end)
-			if massSaved[part] ~= nil then pcall(function() part.Massless = massSaved[part] end) end
+			pcall(function() part.Size = rec.size end)
+			if rec.mass ~= nil then pcall(function() part.Massless = rec.mass end) end
+			if rec.coll ~= nil then pcall(function() part.CanCollide = rec.coll end) end
 		end
 	end
 	sizeSaved = {}
-	massSaved = {}
 end
 
 local function hitboxStep()
@@ -1244,7 +1402,7 @@ local function espStep()
 		if ce.dist <= S.EspMax then
 			seen[p] = true
 			local e = espPool[p]
-			if not e and V5.draw + 22 <= 260 then e = espCreate() espPool[p] = e end
+			if not e and V5.draw + 23 <= 260 then e = espCreate() espPool[p] = e end
 			if not e then seen[p] = nil end
 			if e then
 			local head = ce.head
@@ -1480,12 +1638,12 @@ local function optSet(on)
 end
 
 local CFG_KEYS = {
-	"AimFov", "AimPart", "AimPred", "TeamCheck", "WallCheck", "SpawnGuard", "FovCircle", "TargetPriority",
-	"Silent", "SilentHit", "Trigger", "TriggerDelay", "TriggerRange", "Rapid", "RapidRate", "NoRecoil", "NoSpread",
+	"AimFov", "AimPart", "AimPred", "PredAccel", "TeamCheck", "WallCheck", "SpawnGuard", "FovCircle", "TargetPriority",
+	"Silent", "SilentHit", "SilentAngle", "SilentAssist", "Trigger", "TriggerDelay", "TriggerRange", "Rapid", "RapidRate", "RapidAuto", "NoRecoil", "NoSpread",
 	"Hitbox", "HitboxSize", "HitboxPart", "Knife", "KnifeRange", "AutoFire", "Hitmark", "Aimbot", "AimSmooth",
 	"Esp", "EspName", "EspHp", "EspDist", "EspWeapon", "EspDot", "EspAgent", "EspArrow", "EspMax", "EspThick",
-	"SpeedOn", "SpeedVal", "JumpOn", "JumpVal", "InfJump", "Fly", "FlySpeed", "Bhop", "AntiVoid", "NoClip",
-	"CamFovOn", "CamFov", "Cross", "Status", "OptLevel", "FpsCap",
+	"InfJump", "Fly", "FlySpeed", "Bhop", "AntiVoid", "NoClip",
+	"CamFovOn", "CamFov", "Cross", "Status", "Opt", "OptLevel", "FpsCap",
 }
 local CFG_FILE = "fearless_config.json"
 local function saveConfig()
@@ -1516,11 +1674,11 @@ S._loadConfig = loadConfig
 
 local FLAG2KEY = {
 	fc_aim_fov = "AimFov", fc_fovc = "FovCircle", fc_aim_part = "AimPart", fc_aim_prio = "TargetPriority",
-	fc_aim_pred = "AimPred", fc_aimbot = "Aimbot", fc_aim_smooth = "AimSmooth", fc_team = "TeamCheck",
+	fc_aim_pred = "AimPred", fc_pred_accel = "PredAccel", fc_aimbot = "Aimbot", fc_aim_smooth = "AimSmooth", fc_team = "TeamCheck",
 	fc_wall = "WallCheck", fc_spawnguard = "SpawnGuard", fc_silent = "Silent", fc_silent_hit = "SilentHit",
 	fc_silent_angle = "SilentAngle", fc_silent_assist = "SilentAssist",
 	fc_trigger = "Trigger", fc_trig_delay = "TriggerDelay", fc_autofire = "AutoFire", fc_hitmark = "Hitmark",
-	fc_rapid = "Rapid", fc_rapid_rate = "RapidRate", fc_norecoil = "NoRecoil", fc_nospread = "NoSpread",
+	fc_rapid = "Rapid", fc_rapid_rate = "RapidRate", fc_rapid_auto = "RapidAuto", fc_norecoil = "NoRecoil", fc_nospread = "NoSpread",
 	fc_hb = "Hitbox", fc_hb_size = "HitboxSize", fc_hb_part = "HitboxPart", fc_knife = "Knife",
 	fc_knife_range = "KnifeRange", fc_esp = "Esp", fc_esp_name = "EspName", fc_esp_hp = "EspHp",
 	fc_esp_dist = "EspDist", fc_esp_weapon = "EspWeapon", fc_esp_agent = "EspAgent", fc_esp_dot = "EspDot",
@@ -1689,8 +1847,10 @@ local function buildFallbackUI()
 	end
 	addToggle("サイレント（弾だけ当てる）", function() return S.Silent end, function(v) S.Silent = v if v then installSilent() end end)
 	addToggle("カメラで狙う", function() return S.Aimbot end, function(v) S.Aimbot = v end)
+	addToggle("加速も予測する", function() return S.PredAccel end, function(v) S.PredAccel = v end)
 	addToggle("照準が合ったら自動で撃つ", function() return S.Trigger end, function(v) S.Trigger = v end)
 	addToggle("連射を速くする", function() return S.Rapid end, function(v) S.Rapid = v end)
+	addToggle("武器に合わせて自動", function() return S.RapidAuto end, function(v) S.RapidAuto = v end)
 	addToggle("撃つ時の反動をなくす", function() return S.NoRecoil end, function(v) S.NoRecoil = v if not v then recoilApply(false) end end)
 	addToggle("敵の当たり判定を大きくする", function() return S.Hitbox end, function(v) S.Hitbox = v if not v then sizeRestoreAll() end end)
 	addToggle("近くの敵を自動で斬る", function() return S.Knife end, function(v) S.Knife = v end)
@@ -1721,8 +1881,9 @@ local function buildOsageUI()
 	regElem(TabCombat:Slider("狙う範囲", { Flag = "fc_aim_fov", Min = 40, Max = 500, Default = 170, Suffix = " px", Desc = "画面の真ん中からこの範囲にいる敵だけを狙う", Callback = function(v) S.AimFov = v end }), "fc_aim_fov")
 	regElem(TabCombat:Toggle("範囲の円を出す", { Flag = "fc_fovc", Default = true, Desc = "円の色で分かる。灰色=この機能が切れてる、白=狙える敵がいない、赤=敵を狙ってる", Callback = function(v) S.FovCircle = v end }), "fc_fovc")
 	regElem(TabCombat:Dropdown("狙う場所", { Flag = "fc_aim_part", Options = { "頭", "胸", "中心" }, Default = "頭", Callback = function(v) S.AimPart = v end }), "fc_aim_part")
-	regElem(TabCombat:Dropdown("狙う敵の決め方", { Flag = "fc_aim_prio", Options = { "画面中央", "近い順", "体力低い順" }, Default = "画面中央", Callback = function(v) S.TargetPriority = v end }), "fc_aim_prio")
+	regElem(TabCombat:Dropdown("狙う敵の決め方", { Flag = "fc_aim_prio", Options = { "画面中央", "近い順", "体力低い順", "とどめ優先" }, Default = "画面中央", Callback = function(v) S.TargetPriority = v end }), "fc_aim_prio")
 	regElem(TabCombat:Slider("移動予測", { Flag = "fc_aim_pred", Min = 0, Max = 30, Default = 10, Desc = "走ってる敵の少し先を狙う強さ", Callback = function(v) S.AimPred = v end }), "fc_aim_pred")
+	regElem(TabCombat:Toggle("加速も予測する", { Flag = "fc_pred_accel", Default = false, Desc = "敵が速くなったり遅くなったりする動きも先読みする。よく分からなければ切でいい", Callback = function(v) S.PredAccel = v end }), "fc_pred_accel")
 	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("壁の裏は狙わない", { Flag = "fc_wall", Default = true, Desc = "壁の裏にいる敵は狙わない。狙う場所が壁で隠れてたら別の場所を狙う", Callback = function(v) S.WallCheck = v end }), "fc_wall")
 	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("味方は狙わない", { Flag = "fc_team", Default = true, Desc = "味方を間違えて狙わない", Callback = function(v) S.TeamCheck = v end }), "fc_team")
 	regElem(TabCombat:Toggle("生まれた直後の敵は狙わない", { Flag = "fc_spawnguard", Default = true, Desc = "生まれた直後で無敵の敵は狙わない", Callback = function(v) S.SpawnGuard = v end }), "fc_spawnguard")
@@ -1735,6 +1896,7 @@ local function buildOsageUI()
 	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("ロックしたら自動で撃つ", { Flag = "fc_autofire", Default = false, Desc = "狙ってる敵がいる間、自動で撃ち続ける。ゲームのオートファイアが入ってる時はそっちが撃つ", Callback = function(v) S.AutoFire = v end }), "fc_autofire")
 	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("連射を速くする", { Flag = "fc_rapid", Default = false, Desc = "撃つボタンを押してる間、短い間隔で撃ち続ける", Callback = function(v) S.Rapid = v end }), "fc_rapid")
 	regElem(TabCombat:Slider("連射の間隔", { Flag = "fc_rapid_rate", Min = 30, Max = 200, Default = 45, Suffix = " ms", Desc = "撃ってから次に撃つまでの間隔。短いほど速い", Callback = function(v) S.RapidRate = v end }), "fc_rapid_rate")
+	regElem(TabCombat:Toggle("武器に合わせて自動", { Flag = "fc_rapid_auto", Default = true, Desc = "持ってる武器に合わせて連射の間隔を自動で決める。間隔の数字は目安", Callback = function(v) S.RapidAuto = v end }), "fc_rapid_auto")
 	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("当たったら印を出す", { Flag = "fc_hitmark", Default = true, Desc = "弾が当たった時に照準の所に印を出す。当てた相手が倒れたら赤く大きく出す", Callback = function(v) S.Hitmark = v end }), "fc_hitmark")
 	TabCombat:Section("武器")
 	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("撃つ時の反動をなくす", { Flag = "fc_norecoil", Default = false, Desc = "撃った時に銃が跳ねるのをなくす", Callback = function(v) S.NoRecoil = v if not v then recoilApply(false) end end }), "fc_norecoil")
@@ -1809,8 +1971,17 @@ conn(UIS.InputBegan, function(input, processed)
 	elseif input.UserInputType == Enum.UserInputType.Touch then
 		local cam = Workspace.CurrentCamera
 		if cam and input.Position and input.Position.X > cam.ViewportSize.X * 0.5 then
-			firing = true
-			touchFireInput = input
+			local overBtn = false
+			for _, b in ipairs({ upBtn, downBtn }) do
+				if b and b.Visible and b.AbsolutePosition and b.AbsoluteSize then
+					local ap, as = b.AbsolutePosition, b.AbsoluteSize
+					if input.Position.X >= ap.X and input.Position.X <= ap.X + as.X and input.Position.Y >= ap.Y and input.Position.Y <= ap.Y + as.Y then overBtn = true break end
+				end
+			end
+			if not overBtn then
+				firing = true
+				touchFireInput = input
+			end
 		end
 	end
 end)
@@ -1835,6 +2006,7 @@ conn(Players.PlayerRemoving, function(p)
 	cache.hp[p] = nil
 	visMap[p] = nil
 	V5.lastHit[p] = nil
+	V5.velEma[p] = nil
 	if S.Locked == p then S.Locked = nil end
 	if S.Target == p then S.Target = nil end
 end)
@@ -1887,6 +2059,17 @@ end)
 
 function S.Unload()
 	S.Running = false
+	if V5.hookFn and oldNamecall then
+		pcall(function()
+			local mt = getrawmetatable(game)
+			if mt and mt.__namecall == V5.hookFn then
+				setreadonly(mt, false)
+				mt.__namecall = oldNamecall
+				setreadonly(mt, true)
+			end
+		end)
+		V5.hookFn = nil
+	end
 	for part, cv in pairs(noclipSaved) do
 		if part and part.Parent then pcall(function() part.CanCollide = cv end) end
 	end
