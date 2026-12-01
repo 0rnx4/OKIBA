@@ -89,6 +89,8 @@ local COL_HP_MID = Color3.fromRGB(255, 200, 60)
 local COL_HP_LOW = Color3.fromRGB(255, 70, 70)
 local COL_FOV_GRAY = Color3.fromRGB(150, 150, 150)
 local COL_FOV_RED = Color3.fromRGB(255, 60, 60)
+local COL_HIT = Color3.fromRGB(255, 70, 70)
+local COL_KILL = Color3.fromRGB(255, 30, 30)
 
 local conns = {}
 local function conn(sig, fn)
@@ -353,81 +355,44 @@ local function toolIsGun(tool)
 	return true
 end
 
-local function clickInput()
-	if type(mouse1press) == "function" and type(mouse1release) == "function" then
-		pcall(function()
-			mouse1press()
-			task.wait(0.025)
-			mouse1release()
-		end)
-		return true
-	end
+local synthAt = -10
+local function vimClickCenter()
 	local ok = pcall(function()
 		local vim = game:GetService("VirtualInputManager")
 		local cam = Workspace.CurrentCamera
 		local x, y = 0, 0
 		if cam then local c = screenCenter(cam) x, y = c.X, c.Y end
+		synthAt = os.clock()
 		vim:SendMouseButtonEvent(x, y, 0, true, game, 0)
 		vim:SendMouseButtonEvent(x, y, 0, false, game, 0)
 	end)
 	return ok
 end
 
-local fireBtn, fireBtnAt = nil, 0
-local function findFireBtn()
-	local now = os.clock()
-	if now - fireBtnAt < 2.5 then return fireBtn end
-	fireBtnAt = now
-	fireBtn = nil
-	local pg = LP:FindFirstChildOfClass("PlayerGui")
-	if not pg then return nil end
-	for _, v in ipairs(pg:GetDescendants()) do
-		if v:IsA("GuiButton") and v.Visible and v.AbsoluteSize and v.AbsoluteSize.X >= 34 then
-			local label = string.lower(v.Name)
-			for _, c in ipairs(v:GetDescendants()) do
-				if c:IsA("TextLabel") or c:IsA("TextButton") then
-					label = label .. " " .. string.lower(c.Text)
-				end
-			end
-			if string.find(label, "fire", 1, true) or string.find(label, "shoot", 1, true) or string.find(label, "発射", 1, true) or string.find(label, "射撃", 1, true) then
-				fireBtn = v
-				return v
-			end
-		end
-	end
-	return nil
+local function gameAutoFire()
+	local ok, v = pcall(function() return LP:GetAttribute("AutoFireActive") end)
+	return ok and v == true
 end
-
-local function clickFireBtn()
-	local b = findFireBtn()
-	if not b then return false end
-	if type(firesignal) == "function" then
-		pcall(function() firesignal(b.MouseButton1Click) end)
-		return true
-	end
-	local ok = pcall(function()
-		local vim = game:GetService("VirtualInputManager")
-		local cx = b.AbsolutePosition.X + b.AbsoluteSize.X / 2
-		local cy = b.AbsolutePosition.Y + b.AbsoluteSize.Y / 2
-		vim:SendMouseButtonEvent(cx, cy, 0, true, game, 0)
-		vim:SendMouseButtonEvent(cx, cy, 0, false, game, 0)
-	end)
-	return ok
-end
+S._gameAutoFire = gameAutoFire
 
 local lastFireAt = 0
 local function fireOnce()
 	lastFireAt = os.clock()
 	local tool = equippedTool()
-	if tool then pcall(function() tool:Activate() end) end
-	clickInput()
-	clickFireBtn()
+	if tool then
+		pcall(function() tool:Activate() end)
+		return
+	end
+	vimClickCenter()
 end
+S._fireOnce = fireOnce
 
 local firing = false
+S._isFiring = function() return firing end
 
 local cache = { list = {}, at = 0, fullAt = 0, hp = {} }
 local hitmarkUntil = 0
+local hitmarkKill = false
 local trackDirty = true
 local hookedPlayers = {}
 local function hookPlayer(p)
@@ -448,7 +413,8 @@ end
 
 local function noteHp(p, effNow, now)
 	local prevHp = cache.hp[p]
-	if prevHp and effNow < prevHp - 0.5 and (now - lastFireAt < 0.35 or S.Locked == p) then
+	if prevHp and effNow < prevHp - 0.5 and not S._hitConfirmLive and (now - lastFireAt < 0.35 or S.Locked == p) then
+		hitmarkKill = false
 		hitmarkUntil = now + 0.13
 		S._hitmarkAt = now
 	end
@@ -662,8 +628,9 @@ local function drawOverlays()
 		l.Visible = showHit
 		if showHit then
 			local g, len = 7, 9
-			l.Thickness = 2
-			l.Color = Color3.fromRGB(255, 70, 70)
+			if hitmarkKill then g, len = 9, 13 end
+			l.Thickness = hitmarkKill and 3 or 2
+			l.Color = hitmarkKill and COL_KILL or COL_HIT
 			if i == 1 then l.From = Vector2.new(cx - g - len, cy - g - len) l.To = Vector2.new(cx - g, cy - g)
 			elseif i == 2 then l.From = Vector2.new(cx + g, cy - g) l.To = Vector2.new(cx + g + len, cy - g - len)
 			elseif i == 3 then l.From = Vector2.new(cx - g - len, cy + g + len) l.To = Vector2.new(cx - g, cy + g)
@@ -747,7 +714,8 @@ local function aimStep(dt)
 			cam.CFrame = cam.CFrame:Lerp(goal, smoothAlpha(dt))
 		end
 		local nowA = os.clock()
-		if S.Trigger and d2 and d2 <= TRIGGER_PX then
+		local gaf = (S.Trigger or S.AutoFire) and gameAutoFire() or false
+		if S.Trigger and d2 and d2 <= TRIGGER_PX and not gaf then
 			local tool = equippedTool()
 			if (not tool) or toolIsGun(tool) then
 				if nowA - lastTrigger >= (S.TriggerDelay / 1000) then
@@ -756,7 +724,7 @@ local function aimStep(dt)
 				end
 			end
 		end
-		if S.AutoFire then
+		if S.AutoFire and not gaf then
 			if nowA - lastAutoFire >= 0.07 then
 				lastAutoFire = nowA
 				fireOnce()
@@ -779,6 +747,69 @@ local function silentPos()
 	return predictedPos(part, hum)
 end
 
+local fireRemote = nil
+local hitConfirmRemote = nil
+local hitConfirmConn = nil
+local function findChild(parent, name, useWait)
+	if not parent then return nil end
+	if useWait then
+		local okW, resW = pcall(function() return parent:WaitForChild(name, 2) end)
+		if okW and resW then return resW end
+	end
+	local okF, resF = pcall(function() return parent:FindFirstChild(name) end)
+	if okF and resF then return resF end
+	return nil
+end
+local function resolveRemotes(useWait)
+	if fireRemote and fireRemote.Parent == nil then fireRemote = nil end
+	if hitConfirmRemote and hitConfirmRemote.Parent == nil then hitConfirmRemote = nil end
+	if fireRemote and hitConfirmRemote then return fireRemote end
+	local ok, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+	if not ok or not rs then return fireRemote end
+	local remotes = findChild(rs, "Remotes", useWait)
+	if not remotes then return fireRemote end
+	if not fireRemote then fireRemote = findChild(remotes, "Fire", useWait) end
+	if not hitConfirmRemote then hitConfirmRemote = findChild(remotes, "HitConfirm", useWait) end
+	return fireRemote
+end
+local function isFireRemote(inst)
+	if not inst then return false end
+	if fireRemote and inst == fireRemote then return true end
+	local okN, nm = pcall(function() return inst.Name end)
+	if not okN or nm ~= "Fire" then return false end
+	local okP, path = pcall(function() return inst:GetFullName() end)
+	return okP and type(path) == "string" and string.find(path, "Remotes", 1, true) ~= nil
+end
+local function onHitConfirm(data)
+	if type(data) ~= "table" then return end
+	S._lastHit = data
+	if not S.Hitmark then return end
+	local now = os.clock()
+	local killed = data.killed == true
+	hitmarkKill = killed
+	hitmarkUntil = now + (killed and 0.32 or 0.13)
+	S._hitmarkAt = now
+	if killed then S._killmarkAt = now end
+end
+local function connectHitConfirm()
+	if hitConfirmConn then return true end
+	if not hitConfirmRemote then resolveRemotes(false) end
+	if not hitConfirmRemote then return false end
+	local ok = pcall(function()
+		hitConfirmConn = hitConfirmRemote.OnClientEvent:Connect(onHitConfirm)
+	end)
+	if ok and hitConfirmConn then
+		conns[#conns + 1] = hitConfirmConn
+		S._hitConfirmLive = true
+		return true
+	end
+	return false
+end
+S._resolveRemotes = resolveRemotes
+S._fireRemote = function() return fireRemote end
+S._onHitConfirm = onHitConfirm
+S._connectHitConfirm = connectHitConfirm
+
 local REMOTE_KEYS = { "fire", "shoot", "shot", "bullet", "hit", "damage" }
 local function typeOf(v)
 	if type(typeof) == "function" then
@@ -793,6 +824,7 @@ local function typeOf(v)
 	return type(v)
 end
 local function rewriteRemoteArgs(self, args, pos)
+	if isFireRemote(self) then return nil end
 	local okN, nm = pcall(function() return self.Name end)
 	if not okN or type(nm) ~= "string" then return nil end
 	local low = string.lower(nm)
@@ -838,6 +870,28 @@ local function rewriteRemoteArgs(self, args, pos)
 end
 S._rewriteRemote = rewriteRemoteArgs
 
+local function bendFire(self, args)
+	if not S.Silent or not S.Locked then return false end
+	if not fireRemote then resolveRemotes(false) end
+	if not isFireRemote(self) then return false end
+	if type(args) ~= "table" then return false end
+	local t = args[1]
+	if type(t) ~= "table" then return false end
+	if typeOf(t.aimDir) ~= "Vector3" or typeOf(t.origin) ~= "Vector3" then return false end
+	if math.random(1, 100) > S.SilentHit then return false end
+	local hum = alive(S.Locked)
+	if not hum then return false end
+	local part = aimPartOf(S.Locked.Character, hum)
+	if not part then return false end
+	local pos = predictedPos(part, hum)
+	local d = pos - t.origin
+	if d.Magnitude < 0.1 then return false end
+	t.aimDir = d.Unit
+	S._lastBendAt = os.clock()
+	return true
+end
+S._bendFire = bendFire
+
 local function installSilent()
 	if silentHooked then return end
 	if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then return end
@@ -852,6 +906,10 @@ local function installSilent()
 				local method = getnamecallmethod()
 				if (method == "FireServer" or method == "InvokeServer") and S.Running and S.Silent then
 					local rargs = { ... }
+					local okB, bent = pcall(bendFire, self, rargs)
+					if okB and bent then
+						return oldNamecall(self, table.unpack(rargs))
+					end
 					local okR, resR = pcall(function()
 						local pos = silentPos()
 						if not pos then return nil end
@@ -909,6 +967,11 @@ local function installSilent()
 	end)
 	if not ok then silentHooked = false end
 end
+
+task.spawn(function()
+	resolveRemotes(true)
+	connectHitConfirm()
+end)
 
 local lastRapid = 0
 local function rapidStep(now)
@@ -1620,7 +1683,7 @@ local function buildOsageUI()
 	pcall(function() uiGuiRef = Window.Gui end)
 	local TabCombat = Window:Tab("戦闘")
 	TabCombat:Section("サイレント")
-	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("サイレントエイム", { Flag = "fc_silent", Default = false, Desc = "視点を動かさず弾だけ当てる。対応環境でのみ有効", Callback = function(v) S.Silent = v if v then installSilent() end end }), "fc_silent")
+	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("サイレントエイム", { Flag = "fc_silent", Default = false, Desc = "視点を動かさず弾だけ当てる。発射リモート(Fire)のaimDirを書き換える専用方式", Callback = function(v) S.Silent = v if v then installSilent() end end }), "fc_silent")
 	regElem(TabCombat:Slider("サイレント命中率", { Flag = "fc_silent_hit", Min = 10, Max = 100, Default = 100, Suffix = " %", Callback = function(v) S.SilentHit = v end }), "fc_silent_hit")
 	regElem(TabCombat:Slider("サイレント範囲", { Flag = "fc_aim_fov", Min = 40, Max = 500, Default = 170, Suffix = " px", Callback = function(v) S.AimFov = v end }), "fc_aim_fov")
 	regElem(TabCombat:Toggle("範囲の円を表示", { Flag = "fc_fovc", Default = true, Desc = "灰=サイレントOFF / 白=対象なし / 赤=対象あり", Callback = function(v) S.FovCircle = v end }), "fc_fovc")
@@ -1634,9 +1697,9 @@ local function buildOsageUI()
 	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("カメラエイム", { Flag = "fc_aimbot", Default = false, Desc = "視点そのものを対象へ向ける（サイレントOFF時）", Callback = function(v) S.Aimbot = v end }), "fc_aimbot")
 	regElem(TabCombat:Slider("カメラエイムの滑らかさ", { Flag = "fc_aim_smooth", Min = 3, Max = 100, Default = 30, Suffix = " %", Callback = function(v) S.AimSmooth = v end }), "fc_aim_smooth")
 	TabCombat:Section("発射")
-	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("トリガーボット", { Flag = "fc_trigger", Default = false, Desc = "照準が敵に合った瞬間に自動発射", Callback = function(v) S.Trigger = v end }), "fc_trigger")
+	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("トリガーボット", { Flag = "fc_trigger", Default = false, Desc = "照準が敵に合った瞬間に自動発射。ゲーム側オートファイア(AutoFireActive)と併用が前提。無い場合はVIMクリックで発射を試みる", Callback = function(v) S.Trigger = v end }), "fc_trigger")
 	regElem(TabCombat:Slider("トリガーの遅延", { Flag = "fc_trig_delay", Min = 0, Max = 300, Default = 60, Suffix = " ms", Callback = function(v) S.TriggerDelay = v end }), "fc_trig_delay")
-	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("自動発射", { Flag = "fc_autofire", Default = false, Desc = "サイレントの対象がいたら自動で撃つ", Callback = function(v) S.AutoFire = v end }), "fc_autofire")
+	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("自動発射", { Flag = "fc_autofire", Default = false, Desc = "ロック中は自動で撃ち続ける。ゲーム側オートファイア(AutoFireActive)と併用が前提。無い場合はVIMクリックで発射を試みる", Callback = function(v) S.AutoFire = v end }), "fc_autofire")
 	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("連射補助", { Flag = "fc_rapid", Default = false, Desc = "発射ボタンを押している間、武器を高速で再発射する", Callback = function(v) S.Rapid = v end }), "fc_rapid")
 	regElem(TabCombat:Slider("連射の間隔", { Flag = "fc_rapid_rate", Min = 30, Max = 200, Default = 45, Suffix = " ms", Callback = function(v) S.RapidRate = v end }), "fc_rapid_rate")
 	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("ヒットマーカー", { Flag = "fc_hitmark", Default = true, Desc = "弾が当たった瞬間に照準へ×印を一瞬出す", Callback = function(v) S.Hitmark = v end }), "fc_hitmark")
@@ -1646,7 +1709,7 @@ local function buildOsageUI()
 	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("ヒットボックス拡大", { Flag = "fc_hb", Default = false, Callback = function(v) S.Hitbox = v if not v then sizeRestoreAll() end end }), "fc_hb")
 	regElem(TabCombat:Slider("ヒットボックスの大きさ", { Flag = "fc_hb_size", Min = 2, Max = 10, Default = 4, Decimals = 1, Callback = function(v) S.HitboxSize = v end }), "fc_hb_size")
 	regElem(TabCombat:Dropdown("ヒットボックスの部位", { Flag = "fc_hb_part", Options = { "頭", "胸", "両方" }, Default = "頭", Callback = function(v) S.HitboxPart = v end }), "fc_hb_part")
-	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("近接オーラ", { Flag = "fc_knife", Default = false, Desc = "近接武器を持った時だけ近くの敵を斬る", Callback = function(v) S.Knife = v end }), "fc_knife")
+	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("近接オーラ", { Flag = "fc_knife", Default = false, Desc = "近接武器を持った時だけ近くの敵を、発射入力で斬る（Meleeリモートは直接叩かない）", Callback = function(v) S.Knife = v end }), "fc_knife")
 	regElem(TabCombat:Slider("近接の範囲", { Flag = "fc_knife_range", Min = 6, Max = 25, Default = 14, Suffix = " studs", Callback = function(v) S.KnifeRange = v end }), "fc_knife_range")
 
 	local TabEsp = Window:Tab("ESP")
@@ -1700,7 +1763,7 @@ local function buildOsageUI()
 	end)
 	TabSys:Button("再参加", function() pcall(function() TeleportService:Teleport(PLACE_ID, LP) end) end)
 	TabSys:Button("アンロード", { DoubleClick = true, Callback = function() S.Unload() end })
-	TabSys:Paragraph("Fearless Contract専用。銃の内部仕様は非公開のため、発射はActivate+クリックの汎用方式。")
+	TabSys:Paragraph("Fearless Contract専用。発射リモート(Fire)のaimDirを書き換える専用サイレント搭載。")
 end
 
 pcall(loadConfig)
@@ -1713,6 +1776,7 @@ local touchFireInput = nil
 conn(UIS.InputBegan, function(input, processed)
 	if not S.Running then return end
 	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		if os.clock() - synthAt < 0.05 then return end
 		firing = true
 	elseif input.UserInputType == Enum.UserInputType.Touch then
 		local cam = Workspace.CurrentCamera
@@ -1724,6 +1788,7 @@ conn(UIS.InputBegan, function(input, processed)
 end)
 conn(UIS.InputEnded, function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		if os.clock() - synthAt < 0.05 then return end
 		firing = false
 	elseif input.UserInputType == Enum.UserInputType.Touch and input == touchFireInput then
 		firing = false
@@ -1768,6 +1833,8 @@ conn(RunService.Heartbeat, function(dt)
 		recAcc = 0
 		if S.NoRecoil or S.NoSpread then xcall(recoilApply, true) end
 		if S.Silent then installSilent() end
+		if not fireRemote then pcall(function() resolveRemotes(false) end) end
+		if not S._hitConfirmLive then pcall(connectHitConfirm) end
 		if upBtn then
 			local want = S.Fly
 			if upBtn.Visible ~= want then upBtn.Visible = want end
