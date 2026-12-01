@@ -1,5 +1,7 @@
+local UNIVERSE_ID = 10768266283
 local PLACE_ID = 126053292546368
-if game.PlaceId ~= PLACE_ID then
+local PLACE_IDS = { [126053292546368] = true, [131088854031226] = true }
+if game.GameId ~= UNIVERSE_ID and not PLACE_IDS[game.PlaceId] then
 	return
 end
 
@@ -24,13 +26,13 @@ end
 local S = {
 	Running = true,
 	AimFov = 170, AimPart = "頭", AimPred = 10,
-	TeamCheck = true, WallCheck = true, FovCircle = true, TargetPriority = "画面中央",
+	TeamCheck = true, WallCheck = true, SpawnGuard = true, FovCircle = true, TargetPriority = "画面中央",
 	Silent = false, SilentHit = 100,
 	Trigger = false, TriggerDelay = 60, TriggerRange = 800,
 	Rapid = false, RapidRate = 45, NoRecoil = false, NoSpread = false,
 	Hitbox = false, HitboxSize = 4, HitboxPart = "頭",
 	Knife = false, KnifeRange = 14,
-	Esp = false, EspName = true, EspHp = true, EspDist = true, EspWeapon = true, EspDot = true,
+	Esp = false, EspName = true, EspHp = true, EspDist = true, EspWeapon = true, EspDot = true, EspAgent = false,
 	EspMax = 900, EspThick = 2, EspColor = Color3.fromRGB(255, 70, 70), EspVisColor = Color3.fromRGB(80, 255, 120),
 	SpeedOn = false, SpeedVal = 24, JumpOn = false, JumpVal = 60, InfJump = false,
 	Fly = false, FlySpeed = 55, Bhop = false, AntiVoid = false, NoClip = false,
@@ -106,17 +108,18 @@ end
 local function headOf(char)
 	if not char then return nil end
 	local p = char:FindFirstChild("Head")
-	if p and p:IsA("BasePart") then return p end
+	if p and p:IsA("BasePart") and not p:IsA("MeshPart") then return p end
+	local p2 = char:FindFirstChild("Low_Head01")
+	if p2 and p2:IsA("BasePart") then return p2 end
 	local best, bestVol = nil, math.huge
 	for _, ch in ipairs(char:GetChildren()) do
-		if ch:IsA("BasePart") and string.find(string.lower(ch.Name), "head", 1, true) then
+		if ch:IsA("BasePart") and not ch:IsA("MeshPart") and string.find(string.lower(ch.Name), "head", 1, true) then
 			local vol = ch.Size.X * ch.Size.Y * ch.Size.Z
 			if vol > 0 and vol < bestVol then best, bestVol = ch, vol end
 		end
 	end
 	if best then return best end
-	local p2 = char:FindFirstChild("Low_Head01")
-	if p2 and p2:IsA("BasePart") then return p2 end
+	if p and p:IsA("BasePart") then return p end
 	local ut = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")
 	if ut and ut:IsA("BasePart") then return ut end
 	return nil
@@ -160,6 +163,11 @@ local function isEnemy(p)
 	if okA and okA2 and myTA ~= nil and otTA ~= nil then
 		return myTA ~= otTA
 	end
+	local okS, mySq = pcall(function() return LP:GetAttribute("Squad") end)
+	local okS2, otSq = pcall(function() return p:GetAttribute("Squad") end)
+	if okS and okS2 and type(mySq) == "string" and type(otSq) == "string" and mySq ~= "" and otSq ~= "" then
+		return mySq ~= otSq
+	end
 	local okC, myCol = pcall(function() return LP.TeamColor end)
 	local okC2, otCol = pcall(function() return p.TeamColor end)
 	if okC and okC2 and myCol ~= nil and otCol ~= nil then
@@ -179,7 +187,17 @@ local function isEnemy(p)
 	return true
 end
 
+local function serverNow()
+	local ok, t = pcall(function() return Workspace:GetServerTimeNow() end)
+	if ok and type(t) == "number" and t > 0 then return t end
+	return os.time()
+end
+
 local function spawnProtected(char)
+	if S.SpawnGuard then
+		local okS, sv = pcall(function() return char:GetAttribute("SpawnImmuneUntil") end)
+		if okS and type(sv) == "number" and sv > serverNow() then return true end
+	end
 	local ok, v = pcall(function() return char:GetAttribute("ProtectedUntil") end)
 	if ok and type(v) == "number" and v > os.time() then return true end
 	local ok2, v2 = pcall(function() return char:GetAttribute("SpawnProtection") end)
@@ -192,6 +210,8 @@ local function alive(p)
 	if not isEnemy(p) then return nil end
 	local hum = p.Character:FindFirstChildOfClass("Humanoid")
 	if not hum or hum.Health <= 0 then return nil end
+	local okD, pAlive = pcall(function() return p:GetAttribute("Alive") end)
+	if okD and pAlive == false then return nil end
 	local okI, inv = pcall(function() return p:GetAttribute("Invincible") end)
 	if okI and inv == true then return nil end
 	local hrp = rootOf(p.Character, hum)
@@ -199,6 +219,31 @@ local function alive(p)
 	if spawnProtected(p.Character) then return nil end
 	return hum, hrp
 end
+
+local function effHpOf(char, hum)
+	local hp = hum and hum.Health or 0
+	local mx = hum and hum.MaxHealth or 0
+	if char then
+		local okS, sh = pcall(function() return char:GetAttribute("Shield") end)
+		if okS and type(sh) == "number" and sh > 0 then hp += sh end
+		local okM, sm = pcall(function() return char:GetAttribute("ShieldMax") end)
+		if okM and type(sm) == "number" and sm > 0 then mx += sm end
+	end
+	return hp, math.max(1, mx)
+end
+
+local function weaponOf(char)
+	if not char then return nil end
+	local okW, w = pcall(function() return char:GetAttribute("EquippedWeaponId") end)
+	if okW and type(w) == "string" and w ~= "" then return w end
+	for _, v in ipairs(char:GetChildren()) do
+		if v:IsA("Tool") then return v.Name end
+	end
+	return nil
+end
+S._effHp = effHpOf
+S._weaponOf = weaponOf
+S._isEnemy = isEnemy
 
 local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
@@ -378,12 +423,13 @@ local function refreshCache(force)
 	for _, p in ipairs(Players:GetPlayers()) do
 		local hum, hrp = alive(p)
 		if hum and hrp then
+			local effNow = effHpOf(p.Character, hum)
 			local prevHp = cache.hp[p]
-			if prevHp and hum.Health < prevHp - 0.5 and (now - lastFireAt < 0.35 or S.Locked == p) then
+			if prevHp and effNow < prevHp - 0.5 and (now - lastFireAt < 0.35 or S.Locked == p) then
 				hitmarkUntil = now + 0.13
 				S._hitmarkAt = now
 			end
-			cache.hp[p] = hum.Health
+			cache.hp[p] = effNow
 			list[#list + 1] = {
 				p = p, hum = hum, hrp = hrp, char = p.Character,
 				head = headOf(p.Character),
@@ -422,7 +468,7 @@ local function pickTarget()
 					if S.TargetPriority == "近い順" then
 						score = e.dist
 					elseif S.TargetPriority == "体力低い順" then
-						score = e.hum.Health
+						score = effHpOf(e.char, e.hum)
 					else
 						score = d2
 					end
@@ -868,11 +914,20 @@ local function hitboxStep()
 	end
 end
 
+local function knifeEquipped()
+	if toolIsKnife(equippedTool()) then return true end
+	local char = LP.Character
+	if char then
+		local okW, w = pcall(function() return char:GetAttribute("EquippedWeaponId") end)
+		if okW and w == "Knife" then return true end
+	end
+	return false
+end
+
 local lastKnife = 0
 local function knifeStep(now)
 	if not S.Knife then return end
-	local tool = equippedTool()
-	if not toolIsKnife(tool) then return end
+	if not knifeEquipped() then return end
 	local _, _, myHrp = myChar()
 	if not myHrp then return end
 	refreshCache(false)
@@ -1013,7 +1068,8 @@ local function espStep()
 						l.From = Vector2.new(sg[1], sg[2]) l.To = Vector2.new(sg[3], sg[4])
 					end
 				end
-				local pct = math.clamp(hum.Health / math.max(1, hum.MaxHealth), 0, 1)
+				local effHp, effMax = effHpOf(ce.char, hum)
+				local pct = math.clamp(effHp / effMax, 0, 1)
 				if e.hpBg then
 					e.hpBg.Visible = S.EspHp
 					if S.EspHp then
@@ -1039,16 +1095,19 @@ local function espStep()
 					end
 				end
 				if e.info then
-					local showInfo = S.EspDist or S.EspWeapon or S.EspHp
+					local showInfo = S.EspDist or S.EspWeapon or S.EspHp or S.EspAgent
 					e.info.Visible = showInfo
 					if showInfo then
 						local parts = {}
-						if S.EspHp then parts[#parts + 1] = tostring(math.floor(hum.Health)) end
+						if S.EspHp then parts[#parts + 1] = tostring(math.floor(effHp)) end
 						if S.EspDist then parts[#parts + 1] = tostring(math.floor(ce.dist)) .. "m" end
 						if S.EspWeapon then
-							local t = nil
-							for _, v in ipairs(ce.char:GetChildren()) do if v:IsA("Tool") then t = v break end end
-							if t then parts[#parts + 1] = t.Name end
+							local wname = weaponOf(ce.char)
+							if wname then parts[#parts + 1] = wname end
+						end
+						if S.EspAgent then
+							local okA, ag = pcall(function() return p:GetAttribute("Agent") end)
+							if okA and type(ag) == "string" and ag ~= "" then parts[#parts + 1] = ag end
 						end
 						e.info.Text = table.concat(parts, "  ")
 						e.info.Size = 12 e.info.Center = true e.info.Outline = true
@@ -1131,12 +1190,15 @@ local noclipSaved = {}
 local function moveStep(now)
 	local _, hum, hrp = myChar()
 	if not hum or not hrp then return end
-	if S.SpeedOn and math.abs(hum.WalkSpeed - S.SpeedVal) > 0.1 then hum.WalkSpeed = S.SpeedVal end
+	if S.SpeedOn then
+		local ws = hum.WalkSpeed
+		if type(ws) == "number" and ws > 0 and math.abs(ws - S.SpeedVal) > 0.1 then hum.WalkSpeed = S.SpeedVal end
+	end
 	if S.JumpOn then
 		local ok, jp = pcall(function() return hum.JumpPower end)
-		if ok and math.abs(jp - S.JumpVal) > 0.1 then pcall(function() hum.JumpPower = S.JumpVal end) end
+		if ok and type(jp) == "number" and jp > 0 and math.abs(jp - S.JumpVal) > 0.1 then pcall(function() hum.JumpPower = S.JumpVal end) end
 		local ok2, jh = pcall(function() return hum.JumpHeight end)
-		if ok2 then
+		if ok2 and type(jh) == "number" and jh > 0 then
 			local wantH = S.JumpVal * 0.145
 			if math.abs(jh - wantH) > 0.2 then pcall(function() hum.JumpHeight = wantH end) end
 		end
@@ -1213,10 +1275,10 @@ local function optSet(on)
 end
 
 local CFG_KEYS = {
-	"AimFov", "AimPart", "AimPred", "TeamCheck", "WallCheck", "FovCircle", "TargetPriority",
+	"AimFov", "AimPart", "AimPred", "TeamCheck", "WallCheck", "SpawnGuard", "FovCircle", "TargetPriority",
 	"Silent", "SilentHit", "Trigger", "TriggerDelay", "TriggerRange", "Rapid", "RapidRate", "NoRecoil", "NoSpread",
 	"Hitbox", "HitboxSize", "HitboxPart", "Knife", "KnifeRange", "AutoFire", "Hitmark", "Aimbot", "AimSmooth",
-	"Esp", "EspName", "EspHp", "EspDist", "EspWeapon", "EspDot", "EspArrow", "EspMax", "EspThick",
+	"Esp", "EspName", "EspHp", "EspDist", "EspWeapon", "EspDot", "EspAgent", "EspArrow", "EspMax", "EspThick",
 	"SpeedOn", "SpeedVal", "JumpOn", "JumpVal", "InfJump", "Fly", "FlySpeed", "Bhop", "AntiVoid", "NoClip",
 	"CamFovOn", "CamFov", "Cross", "Status", "OptLevel", "FpsCap",
 }
@@ -1362,6 +1424,7 @@ local function buildOsageUI()
 	TabCombat:Slider("カメラエイムの滑らかさ", { Flag = "fc_aim_smooth", Min = 3, Max = 100, Default = 30, Suffix = " %", Callback = function(v) S.AimSmooth = v end })
 	FEAT[#FEAT + 1] = TabCombat:Toggle("チームを除外", { Flag = "fc_team", Default = true, Callback = function(v) S.TeamCheck = v end })
 	FEAT[#FEAT + 1] = TabCombat:Toggle("壁チェック", { Flag = "fc_wall", Default = true, Desc = "壁の向こうの敵は狙わない", Callback = function(v) S.WallCheck = v end })
+	TabCombat:Toggle("スポーン保護除外", { Flag = "fc_spawnguard", Default = true, Desc = "スポーン直後の無敵時間中の敵は狙わない", Callback = function(v) S.SpawnGuard = v end })
 	TabCombat:Section("サイレント（これが本体）")
 	FEAT[#FEAT + 1] = TabCombat:Toggle("サイレントエイム", { Flag = "fc_silent", Default = false, Desc = "視点を動かさず弾だけ当てる。対応環境でのみ有効", Callback = function(v) S.Silent = v if v then installSilent() end end })
 	TabCombat:Slider("サイレント命中率", { Flag = "fc_silent_hit", Min = 10, Max = 100, Default = 100, Suffix = " %", Callback = function(v) S.SilentHit = v end })
@@ -1385,6 +1448,7 @@ local function buildOsageUI()
 	TabEsp:Toggle("体力バー+数値", { Flag = "fc_esp_hp", Default = true, Callback = function(v) S.EspHp = v end })
 	TabEsp:Toggle("距離", { Flag = "fc_esp_dist", Default = true, Callback = function(v) S.EspDist = v end })
 	TabEsp:Toggle("武器名", { Flag = "fc_esp_weapon", Default = true, Callback = function(v) S.EspWeapon = v end })
+	TabEsp:Toggle("エージェント表示", { Flag = "fc_esp_agent", Default = false, Callback = function(v) S.EspAgent = v end })
 	TabEsp:Toggle("ヘッドドット", { Flag = "fc_esp_dot", Default = true, Callback = function(v) S.EspDot = v end })
 	FEAT[#FEAT + 1] = TabEsp:Toggle("画面外の矢印", { Flag = "fc_esp_arrow", Default = false, Desc = "画面の外にいる敵の方向を画面端の矢印で示す", Callback = function(v) S.EspArrow = v end })
 	TabEsp:Slider("線の太さ", { Flag = "fc_esp_thick", Min = 1, Max = 4, Default = 2, Callback = function(v) S.EspThick = v end })
@@ -1393,7 +1457,7 @@ local function buildOsageUI()
 	TabEsp:ColorPicker("可視の色", { Flag = "fc_esp_viscolor", Default = Color3.fromRGB(80, 255, 120), Callback = function(v) S.EspVisColor = v end })
 
 	local TabMove = Window:Tab("移動")
-	FEAT[#FEAT + 1] = TabMove:Toggle("速度変更", { Flag = "fc_speed_on", Default = false, Callback = function(v) S.SpeedOn = v if not v then local _, h = myChar() if h then h.WalkSpeed = 16 end end end })
+	FEAT[#FEAT + 1] = TabMove:Toggle("速度変更", { Flag = "fc_speed_on", Default = false, Callback = function(v) S.SpeedOn = v if not v then local _, h = myChar() if h and type(h.WalkSpeed) == "number" and h.WalkSpeed > 0 then h.WalkSpeed = 16 end end end })
 	TabMove:Slider("速度", { Flag = "fc_speed", Min = 16, Max = 80, Default = 24, Callback = function(v) S.SpeedVal = v end })
 	FEAT[#FEAT + 1] = TabMove:Toggle("ジャンプ力変更", { Flag = "fc_jump_on", Default = false, Callback = function(v) S.JumpOn = v end })
 	TabMove:Slider("ジャンプ力", { Flag = "fc_jump", Min = 50, Max = 150, Default = 60, Callback = function(v) S.JumpVal = v end })
