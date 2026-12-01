@@ -45,6 +45,8 @@ local S = {
 genv.__FEARLESS = S
 local silentHooked = false
 local rayGuard = false
+local upBtn, downBtn = nil, nil
+local fpsCapApply = nil
 
 local function xcall(fn, ...)
 	local ok, err = pcall(fn, ...)
@@ -78,6 +80,15 @@ end
 
 local OSAGE = loadOsage()
 local FALLBACK = not OSAGE
+
+local COL_BLACK = Color3.fromRGB(0, 0, 0)
+local COL_WHITE = Color3.fromRGB(255, 255, 255)
+local COL_INFO = Color3.fromRGB(230, 230, 230)
+local COL_HP_HI = Color3.fromRGB(80, 255, 110)
+local COL_HP_MID = Color3.fromRGB(255, 200, 60)
+local COL_HP_LOW = Color3.fromRGB(255, 70, 70)
+local COL_FOV_GRAY = Color3.fromRGB(150, 150, 150)
+local COL_FOV_RED = Color3.fromRGB(255, 60, 60)
 
 local conns = {}
 local function conn(sig, fn)
@@ -195,13 +206,12 @@ end
 
 local function spawnProtected(char)
 	if S.SpawnGuard then
-		local okS, sv = pcall(function() return char:GetAttribute("SpawnImmuneUntil") end)
-		if okS and type(sv) == "number" and sv > serverNow() then return true end
+		local sv = char:GetAttribute("SpawnImmuneUntil")
+		if type(sv) == "number" and sv > serverNow() then return true end
 	end
-	local ok, v = pcall(function() return char:GetAttribute("ProtectedUntil") end)
-	if ok and type(v) == "number" and v > os.time() then return true end
-	local ok2, v2 = pcall(function() return char:GetAttribute("SpawnProtection") end)
-	if ok2 and v2 == true then return true end
+	local v = char:GetAttribute("ProtectedUntil")
+	if type(v) == "number" and v > os.time() then return true end
+	if char:GetAttribute("SpawnProtection") == true then return true end
 	return false
 end
 
@@ -210,10 +220,8 @@ local function alive(p)
 	if not isEnemy(p) then return nil end
 	local hum = p.Character:FindFirstChildOfClass("Humanoid")
 	if not hum or hum.Health <= 0 then return nil end
-	local okD, pAlive = pcall(function() return p:GetAttribute("Alive") end)
-	if okD and pAlive == false then return nil end
-	local okI, inv = pcall(function() return p:GetAttribute("Invincible") end)
-	if okI and inv == true then return nil end
+	if p:GetAttribute("Alive") == false then return nil end
+	if p:GetAttribute("Invincible") == true then return nil end
 	local hrp = rootOf(p.Character, hum)
 	if not hrp then return nil end
 	if spawnProtected(p.Character) then return nil end
@@ -224,18 +232,18 @@ local function effHpOf(char, hum)
 	local hp = hum and hum.Health or 0
 	local mx = hum and hum.MaxHealth or 0
 	if char then
-		local okS, sh = pcall(function() return char:GetAttribute("Shield") end)
-		if okS and type(sh) == "number" and sh > 0 then hp += sh end
-		local okM, sm = pcall(function() return char:GetAttribute("ShieldMax") end)
-		if okM and type(sm) == "number" and sm > 0 then mx += sm end
+		local sh = char:GetAttribute("Shield")
+		if type(sh) == "number" and sh > 0 then hp += sh end
+		local sm = char:GetAttribute("ShieldMax")
+		if type(sm) == "number" and sm > 0 then mx += sm end
 	end
 	return hp, math.max(1, mx)
 end
 
 local function weaponOf(char)
 	if not char then return nil end
-	local okW, w = pcall(function() return char:GetAttribute("EquippedWeaponId") end)
-	if okW and type(w) == "string" and w ~= "" then return w end
+	local w = char:GetAttribute("EquippedWeaponId")
+	if type(w) == "string" and w ~= "" then return w end
 	for _, v in ipairs(char:GetChildren()) do
 		if v:IsA("Tool") then return v.Name end
 	end
@@ -248,6 +256,7 @@ S._isEnemy = isEnemy
 local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
 
+local losFilter = {}
 local function losClear(fromPos, targetChar, targetPart)
 	local cam = Workspace.CurrentCamera
 	if not cam then return true end
@@ -255,12 +264,11 @@ local function losClear(fromPos, targetChar, targetPart)
 	local dir = targetPart.Position - origin
 	local dist = dir.Magnitude
 	if dist < 1 then return true end
-	local _, _, myHrp = myChar()
-	local filter = {}
+	for i = #losFilter, 1, -1 do losFilter[i] = nil end
 	local mc = LP.Character
-	if mc then filter[#filter + 1] = mc end
-	if targetChar then filter[#filter + 1] = targetChar end
-	rayParams.FilterDescendantsInstances = filter
+	if mc then losFilter[#losFilter + 1] = mc end
+	if targetChar then losFilter[#losFilter + 1] = targetChar end
+	rayParams.FilterDescendantsInstances = losFilter
 	rayGuard = true
 	local ok, hit = pcall(function()
 		return Workspace:Raycast(origin, dir.Unit * (dist - 1), rayParams)
@@ -298,10 +306,17 @@ local function getInset()
 	if ok and ins then insetCache = ins end
 	return insetCache
 end
+local centerMemo, centerMemoCam, centerMemoVpX, centerMemoVpY, centerMemoAt = nil, nil, -1, -1, 0
 local function screenCenter(cam)
 	local vp = cam.ViewportSize
+	local now = os.clock()
+	if centerMemo and centerMemoCam == cam and centerMemoVpX == vp.X and centerMemoVpY == vp.Y and now - centerMemoAt < 1 then
+		return centerMemo
+	end
 	local ins = getInset()
-	return Vector2.new(vp.X / 2, vp.Y / 2 + ins.Y / 2)
+	centerMemo = Vector2.new(vp.X / 2, vp.Y / 2 + ins.Y / 2)
+	centerMemoCam, centerMemoVpX, centerMemoVpY, centerMemoAt = cam, vp.X, vp.Y, now
+	return centerMemo
 end
 S._center = screenCenter
 S._headOf = headOf
@@ -411,25 +426,73 @@ end
 
 local firing = false
 
-local cache = { list = {}, at = 0, hp = {} }
+local cache = { list = {}, at = 0, fullAt = 0, hp = {} }
 local hitmarkUntil = 0
+local trackDirty = true
+local hookedPlayers = {}
+local function hookPlayer(p)
+	if not p or hookedPlayers[p] then return end
+	hookedPlayers[p] = true
+	pcall(function()
+		if p.CharacterAdded then
+			conn(p.CharacterAdded, function() trackDirty = true end)
+		end
+	end)
+end
+if Players.PlayerAdded then
+	conn(Players.PlayerAdded, function(p)
+		trackDirty = true
+		hookPlayer(p)
+	end)
+end
+
+local function noteHp(p, effNow, now)
+	local prevHp = cache.hp[p]
+	if prevHp and effNow < prevHp - 0.5 and (now - lastFireAt < 0.35 or S.Locked == p) then
+		hitmarkUntil = now + 0.13
+		S._hitmarkAt = now
+	end
+	cache.hp[p] = effNow
+end
+
+local function entryInvalid(e, now)
+	local hum, char = e.hum, e.char
+	if not hum or not char or hum.Health <= 0 then return true end
+	if e.p.Character ~= char then return true end
+	if e.p:GetAttribute("Alive") == false then return true end
+	if spawnProtected(char) then return true end
+	return false
+end
+
 local function refreshCache(force)
 	local now = os.clock()
 	if not force and now - cache.at < 0.05 then return end
+	local full = force or trackDirty or (now - cache.fullAt >= 0.25)
 	cache.at = now
 	local _, _, myHrp = myChar()
+	if not full then
+		local list = cache.list
+		for i = #list, 1, -1 do
+			local e = list[i]
+			if entryInvalid(e, now) then
+				cache.hp[e.p] = nil
+				table.remove(list, i)
+			else
+				e.dist = myHrp and (e.hrp.Position - myHrp.Position).Magnitude or 0
+				noteHp(e.p, effHpOf(e.char, e.hum), now)
+			end
+		end
+		return
+	end
+	cache.fullAt = now
+	trackDirty = false
 	local list = cache.list
 	for i = #list, 1, -1 do list[i] = nil end
 	for _, p in ipairs(Players:GetPlayers()) do
+		hookPlayer(p)
 		local hum, hrp = alive(p)
 		if hum and hrp then
-			local effNow = effHpOf(p.Character, hum)
-			local prevHp = cache.hp[p]
-			if prevHp and effNow < prevHp - 0.5 and (now - lastFireAt < 0.35 or S.Locked == p) then
-				hitmarkUntil = now + 0.13
-				S._hitmarkAt = now
-			end
-			cache.hp[p] = effNow
+			noteHp(p, effHpOf(p.Character, hum), now)
 			list[#list + 1] = {
 				p = p, hum = hum, hrp = hrp, char = p.Character,
 				head = headOf(p.Character),
@@ -440,29 +503,58 @@ local function refreshCache(force)
 end
 S._cache = cache
 S._refreshCache = refreshCache
+S._markDirty = function() trackDirty = true end
 
 local function predictedPos(part, hum)
 	local pos = part.Position
-	local vel = Vector3.new(0, 0, 0)
-	pcall(function() local v = part.AssemblyLinearVelocity if v then vel = v end end)
-	if vel.Magnitude < 0.1 and hum then pcall(function() vel = hum.MoveDirection * 16 end) end
-	local t = (S.AimPred / 100) + getPing() * 0.5
-	return pos + vel * t
+	local vel = part.AssemblyLinearVelocity
+	if (not vel) or vel.Magnitude < 0.1 then
+		if hum then
+			local md = hum.MoveDirection
+			if md then vel = md * 16 end
+		end
+	end
+	if vel and vel.Magnitude >= 0.1 then
+		return pos + vel * (getPing() + S.AimPred * 0.01)
+	end
+	return pos
 end
+S._predict = predictedPos
 
 local function pickTarget()
 	local cam = Workspace.CurrentCamera
-	if not cam then return nil, nil end
+	if not cam then return nil, nil, nil end
 	refreshCache(false)
 	local center = screenCenter(cam)
-	local best, bestPart, bestScore = nil, nil, math.huge
+	local camPos = cam.CFrame.Position
+	if S.Locked then
+		for _, e in ipairs(cache.list) do
+			if e.p == S.Locked then
+				local part = aimPartOf(e.char, e.hum)
+				if part then
+					local pos = predictedPos(part, e.hum)
+					local sp, onScreen = cam:WorldToViewportPoint(pos)
+					if onScreen then
+						local dx, dy = sp.X - center.X, sp.Y - center.Y
+						local d2 = math.sqrt(dx * dx + dy * dy)
+						if d2 <= S.AimFov * 1.35 and (not S.WallCheck or losClear(camPos, e.char, part)) then
+							return e.p, part, d2
+						end
+					end
+				end
+				break
+			end
+		end
+	end
+	local best, bestPart, bestScore, bestD2 = nil, nil, math.huge, nil
 	for _, e in ipairs(cache.list) do
 		local part = aimPartOf(e.char, e.hum)
 		if part then
 			local pos = predictedPos(part, e.hum)
 			local sp, onScreen = cam:WorldToViewportPoint(pos)
 			if onScreen then
-				local d2 = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+				local dx, dy = sp.X - center.X, sp.Y - center.Y
+				local d2 = math.sqrt(dx * dx + dy * dy)
 				if d2 <= S.AimFov then
 					local score
 					if S.TargetPriority == "近い順" then
@@ -472,17 +564,16 @@ local function pickTarget()
 					else
 						score = d2
 					end
-					if S.Locked == e.p then score = score * 0.55 end
 					if score < bestScore then
-						if not S.WallCheck or losClear(cam.CFrame.Position, e.char, part) then
-							best, bestPart, bestScore = e.p, part, score
+						if not S.WallCheck or losClear(camPos, e.char, part) then
+							best, bestPart, bestScore, bestD2 = e.p, part, score, d2
 						end
 					end
 				end
 			end
 		end
 	end
-	return best, bestPart
+	return best, bestPart, bestD2
 end
 S._pick = pickTarget
 
@@ -499,6 +590,25 @@ local function cornerSegs(x, y, w, h)
 	}
 end
 S._corner = cornerSegs
+
+local segBuf = {}
+for i = 1, 8 do segBuf[i] = { 0, 0, 0, 0 } end
+local function cornerSegsInto(buf, x, y, w, h)
+	local lx = math.max(6, w * 0.26)
+	local ly = math.max(6, h * 0.20)
+	if lx * 2 > w then lx = w / 2 end
+	if ly * 2 > h then ly = h / 2 end
+	local s
+	s = buf[1] s[1], s[2], s[3], s[4] = x, y, x + lx, y
+	s = buf[2] s[1], s[2], s[3], s[4] = x, y, x, y + ly
+	s = buf[3] s[1], s[2], s[3], s[4] = x + w - lx, y, x + w, y
+	s = buf[4] s[1], s[2], s[3], s[4] = x + w, y, x + w, y + ly
+	s = buf[5] s[1], s[2], s[3], s[4] = x, y + h, x + lx, y + h
+	s = buf[6] s[1], s[2], s[3], s[4] = x, y + h - ly, x, y + h
+	s = buf[7] s[1], s[2], s[3], s[4] = x + w - lx, y + h, x + w, y + h
+	s = buf[8] s[1], s[2], s[3], s[4] = x + w, y + h - ly, x + w, y + h
+	return buf
+end
 
 local fovCircle = nil
 local function ensureFov()
@@ -574,7 +684,16 @@ local function drawOverlays()
 end
 
 local lastAutoFire = 0
-local function aimStep()
+local lastTrigger = 0
+local TRIGGER_PX = 50
+local function smoothAlpha(dt)
+	local s = math.clamp(S.AimSmooth, 0, 100) / 100
+	local k = 1.5 + s * 28.5
+	return 1 - math.exp(-k * dt)
+end
+S._smoothAlpha = smoothAlpha
+
+local function aimStep(dt)
 	local cam = Workspace.CurrentCamera
 	if not cam then return end
 	drawOverlays()
@@ -587,12 +706,12 @@ local function aimStep()
 			fovCircle.NumSides = 48
 			fovCircle.Thickness = 1
 			fovCircle.Filled = false
-			if (S.Silent and not silentHooked) or (not S.Silent and not S.Aimbot) then
-				fovCircle.Color = Color3.fromRGB(150, 150, 150)
+			if (S.Silent and not silentHooked) or (not S.Silent and not S.Aimbot and not S.Trigger and not S.AutoFire) then
+				fovCircle.Color = COL_FOV_GRAY
 			elseif S.Locked then
-				fovCircle.Color = Color3.fromRGB(255, 60, 60)
+				fovCircle.Color = COL_FOV_RED
 			else
-				fovCircle.Color = Color3.fromRGB(255, 255, 255)
+				fovCircle.Color = COL_WHITE
 			end
 		end
 	end
@@ -614,21 +733,30 @@ local function aimStep()
 	if S.CamFovOn then
 		if math.abs(cam.FieldOfView - S.CamFov) > 0.5 then cam.FieldOfView = S.CamFov end
 	end
-	if not S.Silent and not S.Aimbot then
+	if not S.Silent and not S.Aimbot and not S.Trigger and not S.AutoFire then
 		S.Locked = nil
 		return
 	end
-	local p, part = pickTarget()
+	local p, part, d2 = pickTarget()
 	if p and part then
 		S.Locked = p
 		S.Target = p
 		if S.Aimbot and not S.Silent then
 			local pos = predictedPos(part, alive(p))
 			local goal = CFrame.lookAt(cam.CFrame.Position, pos)
-			cam.CFrame = cam.CFrame:Lerp(goal, math.clamp(S.AimSmooth / 100, 0.03, 1))
+			cam.CFrame = cam.CFrame:Lerp(goal, smoothAlpha(dt))
+		end
+		local nowA = os.clock()
+		if S.Trigger and d2 and d2 <= TRIGGER_PX then
+			local tool = equippedTool()
+			if (not tool) or toolIsGun(tool) then
+				if nowA - lastTrigger >= (S.TriggerDelay / 1000) then
+					lastTrigger = nowA
+					fireOnce()
+				end
+			end
 		end
 		if S.AutoFire then
-			local nowA = os.clock()
 			if nowA - lastAutoFire >= 0.07 then
 				lastAutoFire = nowA
 				fireOnce()
@@ -782,38 +910,6 @@ local function installSilent()
 	if not ok then silentHooked = false end
 end
 
-local lastTrigger = 0
-local function triggerStep(now)
-	if not S.Trigger then return end
-	local tool = equippedTool()
-	if not toolIsGun(tool) and tool then return end
-	local cam = Workspace.CurrentCamera
-	if not cam then return end
-	local origin = cam.CFrame.Position
-	local dir = cam.CFrame.LookVector * S.TriggerRange
-	rayParams.FilterDescendantsInstances = LP.Character and { LP.Character } or {}
-	rayGuard = true
-	local ok, res = pcall(function() return Workspace:Raycast(origin, dir, rayParams) end)
-	rayGuard = false
-	if not ok or not res or not res.Instance then return end
-	local model = res.Instance
-	for _ = 1, 6 do
-		if not model or model == Workspace then break end
-		local pl = Players:GetPlayerFromCharacter(model)
-		if pl and pl ~= LP then
-			local hum, _ = alive(pl)
-			if hum then
-				if now - lastTrigger >= (S.TriggerDelay / 1000) then
-					lastTrigger = now
-					fireOnce()
-				end
-			end
-			return
-		end
-		model = model.Parent
-	end
-end
-
 local lastRapid = 0
 local function rapidStep(now)
 	if not S.Rapid or not firing then return end
@@ -907,10 +1003,14 @@ local function hitboxStep()
 	if not S.Hitbox then return end
 	refreshCache(false)
 	for _, ce in ipairs(cache.list) do
-		local part = nil
-		if S.HitboxPart == "頭" then part = ce.head end
-		if not part then part = ce.hrp end
-		sizeApply(part, S.HitboxSize)
+		if S.HitboxPart == "両方" then
+			if ce.head then sizeApply(ce.head, S.HitboxSize) end
+			sizeApply(ce.hrp, S.HitboxSize)
+		elseif S.HitboxPart == "胸" then
+			sizeApply(ce.hrp, S.HitboxSize)
+		else
+			sizeApply(ce.head or ce.hrp, S.HitboxSize)
+		end
 	end
 end
 
@@ -969,6 +1069,7 @@ local function espCreate()
 end
 local function espHide(e)
 	if not e then return end
+	e._gx = nil
 	for _, l in ipairs(e.outlines) do if l then l.Visible = false end end
 	for _, l in ipairs(e.lines) do if l then l.Visible = false end end
 	if e.hpBg then e.hpBg.Visible = false end
@@ -990,9 +1091,9 @@ local function espRemove(p)
 end
 
 local function hpColor(pct)
-	if pct > 0.55 then return Color3.fromRGB(80, 255, 110) end
-	if pct > 0.28 then return Color3.fromRGB(255, 200, 60) end
-	return Color3.fromRGB(255, 70, 70)
+	if pct > 0.55 then return COL_HP_HI end
+	if pct > 0.28 then return COL_HP_MID end
+	return COL_HP_LOW
 end
 
 local espFrame = 0
@@ -1005,6 +1106,7 @@ local function espStep()
 		return
 	end
 	if espFrame % 2 == 0 then return end
+	local textTick = (espFrame % 6 == 1)
 	local cam = Workspace.CurrentCamera
 	if not cam then return end
 	refreshCache(false)
@@ -1024,12 +1126,24 @@ local function espStep()
 			local e = espPool[p]
 			if not e then e = espCreate() espPool[p] = e end
 			local head = ce.head
-			local topPos = head and (head.Position + Vector3.new(0, 0.9, 0)) or (hrp.Position + Vector3.new(0, 3.4, 0))
-			local botPos = hrp.Position - Vector3.new(0, 3.1, 0)
-			local top, onTop = cam:WorldToViewportPoint(topPos)
-			local bot, onBot = cam:WorldToViewportPoint(botPos)
-			local mid, onMid = cam:WorldToViewportPoint(hrp.Position)
-			local onScreenBox = onTop and onBot and bot.Y > top.Y
+			local culled = false
+			if not S.EspArrow then
+				local cp = cam.CFrame.Position
+				local lv = cam.CFrame.LookVector
+				local dx = hrp.Position.X - cp.X
+				local dy = hrp.Position.Y - cp.Y
+				local dz = hrp.Position.Z - cp.Z
+				culled = (dx * lv.X + dy * lv.Y + dz * lv.Z) < 0
+			end
+			local top, bot, mid, onTop, onBot = nil, nil, nil, false, false
+			if not culled then
+				local topPos = head and (head.Position + Vector3.new(0, 0.9, 0)) or (hrp.Position + Vector3.new(0, 3.4, 0))
+				local botPos = hrp.Position - Vector3.new(0, 3.1, 0)
+				top, onTop = cam:WorldToViewportPoint(topPos)
+				bot, onBot = cam:WorldToViewportPoint(botPos)
+				if S.EspArrow then mid = cam:WorldToViewportPoint(hrp.Position) end
+			end
+			local onScreenBox = (not culled) and onTop and onBot and bot.Y > top.Y
 			if not onScreenBox and S.EspArrow and e.arrow then
 				espHide(e)
 				local cx, cy = vp.X / 2, vp.Y / 2
@@ -1055,49 +1169,61 @@ local function espStep()
 				local visible = visMap[p]
 				if visible == nil then visible = false end
 				local col = visible and S.EspVisColor or S.EspColor
-				local segs = cornerSegs(x, y, w, h)
-				for i = 1, 8 do
-					local o, l = e.outlines[i], e.lines[i]
-					local sg = segs[i]
-					if o then
-						o.Visible = true o.Thickness = S.EspThick + 2 o.Color = Color3.fromRGB(0, 0, 0) o.Transparency = 0.9
-						o.From = Vector2.new(sg[1], sg[2]) o.To = Vector2.new(sg[3], sg[4])
-					end
-					if l then
-						l.Visible = true l.Thickness = S.EspThick l.Color = col l.Transparency = 1
-						l.From = Vector2.new(sg[1], sg[2]) l.To = Vector2.new(sg[3], sg[4])
-					end
-				end
 				local effHp, effMax = effHpOf(ce.char, hum)
 				local pct = math.clamp(effHp / effMax, 0, 1)
-				if e.hpBg then
-					e.hpBg.Visible = S.EspHp
-					if S.EspHp then
-						e.hpBg.Filled = true e.hpBg.Color = Color3.fromRGB(0, 0, 0) e.hpBg.Transparency = 0.85
+				local visSig = (S.EspHp and 1 or 0) + (S.EspName and 2 or 0) + (S.EspDot and 4 or 0) + ((S.EspDist or S.EspWeapon or S.EspAgent) and 8 or 0)
+				local geoSame = e._gx == x and e._gy == y and e._gw == w and e._gh == h and e._gcol == col and e._gthick == S.EspThick and e._gpct == pct and e._gvis == visSig
+				if not geoSame then
+					e._gx, e._gy, e._gw, e._gh, e._gcol, e._gthick, e._gpct, e._gvis = x, y, w, h, col, S.EspThick, pct, visSig
+					local segs = cornerSegsInto(segBuf, x, y, w, h)
+					for i = 1, 8 do
+						local o, l = e.outlines[i], e.lines[i]
+						local sg = segs[i]
+						if o then
+							o.Visible = true o.Thickness = S.EspThick + 2 o.Color = COL_BLACK o.Transparency = 0.9
+							o.From = Vector2.new(sg[1], sg[2]) o.To = Vector2.new(sg[3], sg[4])
+						end
+						if l then
+							l.Visible = true l.Thickness = S.EspThick l.Color = col l.Transparency = 1
+							l.From = Vector2.new(sg[1], sg[2]) l.To = Vector2.new(sg[3], sg[4])
+						end
+					end
+					if e.hpBg and S.EspHp then
+						e.hpBg.Filled = true e.hpBg.Color = COL_BLACK e.hpBg.Transparency = 0.85
 						e.hpBg.Position = Vector2.new(x - 7, y - 1) e.hpBg.Size = Vector2.new(4, h + 2)
 					end
-				end
-				if e.hpFg then
-					e.hpFg.Visible = S.EspHp
-					if S.EspHp then
+					if e.hpFg and S.EspHp then
 						local fh = h * pct
 						e.hpFg.Filled = true e.hpFg.Color = hpColor(pct) e.hpFg.Transparency = 1
 						e.hpFg.Position = Vector2.new(x - 6, y + (h - fh)) e.hpFg.Size = Vector2.new(2, math.max(1, fh))
 					end
-				end
-				if e.name then
-					e.name.Visible = S.EspName
-					if S.EspName then
-						e.name.Text = p.DisplayName
+					if e.name and S.EspName then
 						e.name.Size = 13 e.name.Center = true e.name.Outline = true
-						e.name.Color = Color3.fromRGB(255, 255, 255)
+						e.name.Color = COL_WHITE
 						e.name.Position = Vector2.new(x + w / 2, y - 18)
 					end
+					if e.info and (S.EspDist or S.EspWeapon or S.EspHp or S.EspAgent) then
+						e.info.Size = 12 e.info.Center = true e.info.Outline = true
+						e.info.Color = COL_INFO
+						e.info.Position = Vector2.new(x + w / 2, y + h + 3)
+					end
+					if e.dot and S.EspDot and head then
+						e.dot.Position = Vector2.new(top.X, top.Y + h * 0.15)
+						e.dot.Radius = math.max(2, h * 0.035)
+						e.dot.Thickness = 1 e.dot.Filled = false
+						e.dot.Color = col
+					end
+				end
+				if e.hpBg then e.hpBg.Visible = S.EspHp end
+				if e.hpFg then e.hpFg.Visible = S.EspHp end
+				if e.name then
+					e.name.Visible = S.EspName
+					if S.EspName and textTick then e.name.Text = p.DisplayName end
 				end
 				if e.info then
 					local showInfo = S.EspDist or S.EspWeapon or S.EspHp or S.EspAgent
 					e.info.Visible = showInfo
-					if showInfo then
+					if showInfo and textTick then
 						local parts = {}
 						if S.EspHp then parts[#parts + 1] = tostring(math.floor(effHp)) end
 						if S.EspDist then parts[#parts + 1] = tostring(math.floor(ce.dist)) .. "m" end
@@ -1106,29 +1232,13 @@ local function espStep()
 							if wname then parts[#parts + 1] = wname end
 						end
 						if S.EspAgent then
-							local okA, ag = pcall(function() return p:GetAttribute("Agent") end)
-							if okA and type(ag) == "string" and ag ~= "" then parts[#parts + 1] = ag end
+							local ag = p:GetAttribute("Agent")
+							if type(ag) == "string" and ag ~= "" then parts[#parts + 1] = ag end
 						end
 						e.info.Text = table.concat(parts, "  ")
-						e.info.Size = 12 e.info.Center = true e.info.Outline = true
-						e.info.Color = Color3.fromRGB(230, 230, 230)
-						e.info.Position = Vector2.new(x + w / 2, y + h + 3)
 					end
 				end
-				if e.dot then
-					e.dot.Visible = S.EspDot and head ~= nil
-					if S.EspDot and head then
-						local hp2, onH = cam:WorldToViewportPoint(head.Position)
-						if onH then
-							e.dot.Position = Vector2.new(hp2.X, hp2.Y)
-							e.dot.Radius = math.max(2, h * 0.035)
-							e.dot.Thickness = 1 e.dot.Filled = false
-							e.dot.Color = col
-						else
-							e.dot.Visible = false
-						end
-					end
-				end
+				if e.dot then e.dot.Visible = S.EspDot and head ~= nil end
 			else
 				espHide(e)
 			end
@@ -1308,17 +1418,80 @@ local function loadConfig()
 end
 S._saveConfig = saveConfig
 S._loadConfig = loadConfig
-pcall(loadConfig)
 
-local function fpsCapApply()
+local FLAG2KEY = {
+	fc_aim_fov = "AimFov", fc_fovc = "FovCircle", fc_aim_part = "AimPart", fc_aim_prio = "TargetPriority",
+	fc_aim_pred = "AimPred", fc_aimbot = "Aimbot", fc_aim_smooth = "AimSmooth", fc_team = "TeamCheck",
+	fc_wall = "WallCheck", fc_spawnguard = "SpawnGuard", fc_silent = "Silent", fc_silent_hit = "SilentHit",
+	fc_trigger = "Trigger", fc_trig_delay = "TriggerDelay", fc_autofire = "AutoFire", fc_hitmark = "Hitmark",
+	fc_rapid = "Rapid", fc_rapid_rate = "RapidRate", fc_norecoil = "NoRecoil", fc_nospread = "NoSpread",
+	fc_hb = "Hitbox", fc_hb_size = "HitboxSize", fc_hb_part = "HitboxPart", fc_knife = "Knife",
+	fc_knife_range = "KnifeRange", fc_esp = "Esp", fc_esp_name = "EspName", fc_esp_hp = "EspHp",
+	fc_esp_dist = "EspDist", fc_esp_weapon = "EspWeapon", fc_esp_agent = "EspAgent", fc_esp_dot = "EspDot",
+	fc_esp_arrow = "EspArrow", fc_esp_thick = "EspThick", fc_esp_max = "EspMax", fc_fly = "Fly",
+	fc_fly_speed = "FlySpeed", fc_noclip = "NoClip", fc_infjump = "InfJump", fc_bhop = "Bhop",
+	fc_antivoid = "AntiVoid", fc_speed_on = "SpeedOn", fc_speed = "SpeedVal", fc_jump_on = "JumpOn",
+	fc_jump = "JumpVal", fc_camfov_on = "CamFovOn", fc_camfov = "CamFov", fc_cross = "Cross",
+	fc_status = "Status", fc_opt = "Opt", fc_opt_level = "OptLevel", fc_fpscap = "FpsCap",
+}
+local elemByFlag = {}
+local function regElem(obj, flag)
+	if obj and flag then elemByFlag[flag] = obj end
+	return obj
+end
+local function applyLoadedSideEffects()
+	if S.Silent then installSilent() end
+	if S.Fly then
+		flySet(true)
+		if upBtn then upBtn.Visible = true end
+		if downBtn then downBtn.Visible = true end
+	end
+	if S.Opt then optSet(true) end
+	if fpsCapApply then fpsCapApply() end
+end
+local function syncConfigUI()
+	for flag, key in pairs(FLAG2KEY) do
+		local obj = elemByFlag[flag]
+		local v = S[key]
+		if obj and v ~= nil then
+			pcall(function() obj:Set(v, true) end)
+		end
+	end
+	applyLoadedSideEffects()
+end
+S._syncConfigUI = syncConfigUI
+local function loadAndSync()
+	if not loadConfig() then return false end
+	syncConfigUI()
+	return true
+end
+S._loadAndSync = loadAndSync
+
+fpsCapApply = function()
 	if type(setfpscap) ~= "function" then return end
 	local map = { ["無制限"] = 999, ["120"] = 120, ["60"] = 60, ["30"] = 30 }
 	local v = map[S.FpsCap]
 	if v then pcall(function() setfpscap(v) end) end
 end
 
-local touchGui, upBtn, downBtn = nil, nil, nil
+local touchGui = nil
+local fbGui = nil
+local uiGuiRef = nil
+local uiBtn = nil
+local function toggleUI()
+	if uiGuiRef then
+		local ok = pcall(function() uiGuiRef.Enabled = not uiGuiRef.Enabled end)
+		if ok then return end
+	end
+	if fbGui then pcall(function() fbGui.Enabled = not fbGui.Enabled end) end
+end
+S._toggleUI = toggleUI
+
 local function buildTouch()
+	if touchGui then
+		local okP, par = pcall(function() return touchGui.Parent end)
+		if okP and par then return end
+	end
 	local pg = LP:FindFirstChildOfClass("PlayerGui")
 	if not pg then return end
 	touchGui = Instance.new("ScreenGui")
@@ -1349,12 +1522,40 @@ local function buildTouch()
 	upBtn.InputEnded:Connect(function() flyUp = false end)
 	downBtn.InputBegan:Connect(function() flyDown = true end)
 	downBtn.InputEnded:Connect(function() flyDown = false end)
+	uiBtn = mkBtn("UI", UDim2.new(0, 10, 0.5, -23), UDim2.new(0, 46, 0, 46))
+	uiBtn.BackgroundTransparency = 0.25
+	S._uiBtn = uiBtn
+	local dragIn, dragStartPos, dragStartBtn, dragMoved = nil, nil, nil, false
+	uiBtn.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragIn = input
+			dragStartPos = input.Position
+			dragStartBtn = uiBtn.Position
+			dragMoved = false
+		end
+	end)
+	conn(UIS.InputChanged, function(input)
+		if dragIn and input == dragIn and dragStartPos then
+			local d = input.Position - dragStartPos
+			if math.abs(d.X) + math.abs(d.Y) > 10 then dragMoved = true end
+			if dragMoved and dragStartBtn then
+				uiBtn.Position = UDim2.new(dragStartBtn.X.Scale, dragStartBtn.X.Offset + d.X, dragStartBtn.Y.Scale, dragStartBtn.Y.Offset + d.Y)
+			end
+		end
+	end)
+	conn(UIS.InputEnded, function(input)
+		if dragIn and input == dragIn then
+			if not dragMoved then toggleUI() end
+			dragIn = nil
+			dragStartPos = nil
+			dragStartBtn = nil
+		end
+	end)
 	touchGui.Parent = pg
 end
 pcall(buildTouch)
 
 local FEAT = {}
-local fbGui = nil
 local function buildFallbackUI()
 	local pg = LP:FindFirstChildOfClass("PlayerGui")
 	if not pg then return end
@@ -1397,10 +1598,12 @@ local function buildFallbackUI()
 	addToggle("連射補助", function() return S.Rapid end, function(v) S.Rapid = v end)
 	addToggle("リコイル無効", function() return S.NoRecoil end, function(v) S.NoRecoil = v if not v then recoilApply(false) end end)
 	addToggle("ヒットボックス", function() return S.Hitbox end, function(v) S.Hitbox = v if not v then sizeRestoreAll() end end)
+	addToggle("近接オーラ", function() return S.Knife end, function(v) S.Knife = v end)
 	addToggle("ESP", function() return S.Esp end, function(v) S.Esp = v end)
-	addToggle("速度変更", function() return S.SpeedOn end, function(v) S.SpeedOn = v end)
-	addToggle("フライ", function() return S.Fly end, function(v) S.Fly = v flySet(v) end)
+	addToggle("フライ", function() return S.Fly end, function(v) S.Fly = v flySet(v) if upBtn then upBtn.Visible = v end if downBtn then downBtn.Visible = v end end)
+	addToggle("壁抜け", function() return S.NoClip end, function(v) S.NoClip = v end)
 	addToggle("無限ジャンプ", function() return S.InfJump end, function(v) S.InfJump = v end)
+	addToggle("速度変更", function() return S.SpeedOn end, function(v) S.SpeedOn = v end)
 	local ub = Instance.new("TextButton")
 	ub.Text = "終了"
 	ub.Size = UDim2.new(1, -8, 0, 30)
@@ -1414,89 +1617,97 @@ end
 
 local function buildOsageUI()
 	local Window = OSAGE:CreateWindow({ Title = "FEARLESS", Subtitle = "OSAGE UI", ToggleKey = "RightShift" })
+	pcall(function() uiGuiRef = Window.Gui end)
 	local TabCombat = Window:Tab("戦闘")
-	TabCombat:Slider("サイレント範囲", { Flag = "fc_aim_fov", Min = 40, Max = 500, Default = 170, Suffix = " px", Callback = function(v) S.AimFov = v end })
-	TabCombat:Toggle("範囲の円を表示", { Flag = "fc_fovc", Default = true, Desc = "灰=サイレントOFF / 白=対象なし / 赤=対象あり", Callback = function(v) S.FovCircle = v end })
-	TabCombat:Dropdown("狙う部位", { Flag = "fc_aim_part", Options = { "頭", "胸", "中心" }, Default = "頭", Callback = function(v) S.AimPart = v end })
-	TabCombat:Dropdown("対象の選び方", { Flag = "fc_aim_prio", Options = { "画面中央", "近い順", "体力低い順" }, Default = "画面中央", Callback = function(v) S.TargetPriority = v end })
-	TabCombat:Slider("予測", { Flag = "fc_aim_pred", Min = 0, Max = 30, Default = 10, Desc = "移動予測+ピング補正の強さ", Callback = function(v) S.AimPred = v end })
-	FEAT[#FEAT + 1] = TabCombat:Toggle("カメラエイム", { Flag = "fc_aimbot", Default = false, Desc = "視点そのものを対象へ向ける（サイレントOFF時）", Callback = function(v) S.Aimbot = v end })
-	TabCombat:Slider("カメラエイムの滑らかさ", { Flag = "fc_aim_smooth", Min = 3, Max = 100, Default = 30, Suffix = " %", Callback = function(v) S.AimSmooth = v end })
-	FEAT[#FEAT + 1] = TabCombat:Toggle("チームを除外", { Flag = "fc_team", Default = true, Callback = function(v) S.TeamCheck = v end })
-	FEAT[#FEAT + 1] = TabCombat:Toggle("壁チェック", { Flag = "fc_wall", Default = true, Desc = "壁の向こうの敵は狙わない", Callback = function(v) S.WallCheck = v end })
-	TabCombat:Toggle("スポーン保護除外", { Flag = "fc_spawnguard", Default = true, Desc = "スポーン直後の無敵時間中の敵は狙わない", Callback = function(v) S.SpawnGuard = v end })
-	TabCombat:Section("サイレント（これが本体）")
-	FEAT[#FEAT + 1] = TabCombat:Toggle("サイレントエイム", { Flag = "fc_silent", Default = false, Desc = "視点を動かさず弾だけ当てる。対応環境でのみ有効", Callback = function(v) S.Silent = v if v then installSilent() end end })
-	TabCombat:Slider("サイレント命中率", { Flag = "fc_silent_hit", Min = 10, Max = 100, Default = 100, Suffix = " %", Callback = function(v) S.SilentHit = v end })
+	TabCombat:Section("サイレント")
+	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("サイレントエイム", { Flag = "fc_silent", Default = false, Desc = "視点を動かさず弾だけ当てる。対応環境でのみ有効", Callback = function(v) S.Silent = v if v then installSilent() end end }), "fc_silent")
+	regElem(TabCombat:Slider("サイレント命中率", { Flag = "fc_silent_hit", Min = 10, Max = 100, Default = 100, Suffix = " %", Callback = function(v) S.SilentHit = v end }), "fc_silent_hit")
+	regElem(TabCombat:Slider("サイレント範囲", { Flag = "fc_aim_fov", Min = 40, Max = 500, Default = 170, Suffix = " px", Callback = function(v) S.AimFov = v end }), "fc_aim_fov")
+	regElem(TabCombat:Toggle("範囲の円を表示", { Flag = "fc_fovc", Default = true, Desc = "灰=サイレントOFF / 白=対象なし / 赤=対象あり", Callback = function(v) S.FovCircle = v end }), "fc_fovc")
+	regElem(TabCombat:Dropdown("狙う部位", { Flag = "fc_aim_part", Options = { "頭", "胸", "中心" }, Default = "頭", Callback = function(v) S.AimPart = v end }), "fc_aim_part")
+	regElem(TabCombat:Dropdown("対象の選び方", { Flag = "fc_aim_prio", Options = { "画面中央", "近い順", "体力低い順" }, Default = "画面中央", Callback = function(v) S.TargetPriority = v end }), "fc_aim_prio")
+	regElem(TabCombat:Slider("予測", { Flag = "fc_aim_pred", Min = 0, Max = 30, Default = 10, Desc = "移動予測+ピング補正の強さ", Callback = function(v) S.AimPred = v end }), "fc_aim_pred")
+	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("壁チェック", { Flag = "fc_wall", Default = true, Desc = "壁の向こうの敵は狙わない", Callback = function(v) S.WallCheck = v end }), "fc_wall")
+	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("チームを除外", { Flag = "fc_team", Default = true, Callback = function(v) S.TeamCheck = v end }), "fc_team")
+	regElem(TabCombat:Toggle("スポーン保護除外", { Flag = "fc_spawnguard", Default = true, Desc = "スポーン直後の無敵時間中の敵は狙わない", Callback = function(v) S.SpawnGuard = v end }), "fc_spawnguard")
+	TabCombat:Section("カメラエイム")
+	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("カメラエイム", { Flag = "fc_aimbot", Default = false, Desc = "視点そのものを対象へ向ける（サイレントOFF時）", Callback = function(v) S.Aimbot = v end }), "fc_aimbot")
+	regElem(TabCombat:Slider("カメラエイムの滑らかさ", { Flag = "fc_aim_smooth", Min = 3, Max = 100, Default = 30, Suffix = " %", Callback = function(v) S.AimSmooth = v end }), "fc_aim_smooth")
 	TabCombat:Section("発射")
-	FEAT[#FEAT + 1] = TabCombat:Toggle("トリガーボット", { Flag = "fc_trigger", Default = false, Desc = "照準が敵に合った瞬間に自動発射", Callback = function(v) S.Trigger = v end })
-	TabCombat:Slider("トリガーの遅延", { Flag = "fc_trig_delay", Min = 0, Max = 300, Default = 60, Suffix = " ms", Callback = function(v) S.TriggerDelay = v end })
-	FEAT[#FEAT + 1] = TabCombat:Toggle("自動発射", { Flag = "fc_autofire", Default = false, Desc = "サイレントの対象がいたら自動で撃つ", Callback = function(v) S.AutoFire = v end })
-	FEAT[#FEAT + 1] = TabCombat:Toggle("ヒットマーカー", { Flag = "fc_hitmark", Default = true, Desc = "弾が当たった瞬間に照準へ×印を一瞬出す", Callback = function(v) S.Hitmark = v end })
-	FEAT[#FEAT + 1] = TabCombat:Toggle("連射補助", { Flag = "fc_rapid", Default = false, Desc = "発射ボタンを押している間、武器を高速で再発射する", Callback = function(v) S.Rapid = v end })
-	TabCombat:Slider("連射の間隔", { Flag = "fc_rapid_rate", Min = 30, Max = 200, Default = 45, Suffix = " ms", Callback = function(v) S.RapidRate = v end })
-	FEAT[#FEAT + 1] = TabCombat:Toggle("リコイル無効", { Flag = "fc_norecoil", Default = false, Desc = "武器設定のリコイル値を0化+発射中の視点ブレ戻し", Callback = function(v) S.NoRecoil = v if not v then recoilApply(false) end end })
-	FEAT[#FEAT + 1] = TabCombat:Toggle("拡散無効", { Flag = "fc_nospread", Default = false, Callback = function(v) S.NoSpread = v if not v then recoilApply(false) end end })
-	FEAT[#FEAT + 1] = TabCombat:Toggle("ヒットボックス拡大", { Flag = "fc_hb", Default = false, Callback = function(v) S.Hitbox = v if not v then sizeRestoreAll() end end })
-	TabCombat:Slider("ヒットボックスの大きさ", { Flag = "fc_hb_size", Min = 2, Max = 10, Default = 4, Decimals = 1, Callback = function(v) S.HitboxSize = v end })
-	FEAT[#FEAT + 1] = TabCombat:Toggle("近接オーラ", { Flag = "fc_knife", Default = false, Desc = "近接武器を持った時だけ近くの敵を斬る", Callback = function(v) S.Knife = v end })
-	TabCombat:Slider("近接の範囲", { Flag = "fc_knife_range", Min = 6, Max = 25, Default = 14, Suffix = " studs", Callback = function(v) S.KnifeRange = v end })
+	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("トリガーボット", { Flag = "fc_trigger", Default = false, Desc = "照準が敵に合った瞬間に自動発射", Callback = function(v) S.Trigger = v end }), "fc_trigger")
+	regElem(TabCombat:Slider("トリガーの遅延", { Flag = "fc_trig_delay", Min = 0, Max = 300, Default = 60, Suffix = " ms", Callback = function(v) S.TriggerDelay = v end }), "fc_trig_delay")
+	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("自動発射", { Flag = "fc_autofire", Default = false, Desc = "サイレントの対象がいたら自動で撃つ", Callback = function(v) S.AutoFire = v end }), "fc_autofire")
+	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("連射補助", { Flag = "fc_rapid", Default = false, Desc = "発射ボタンを押している間、武器を高速で再発射する", Callback = function(v) S.Rapid = v end }), "fc_rapid")
+	regElem(TabCombat:Slider("連射の間隔", { Flag = "fc_rapid_rate", Min = 30, Max = 200, Default = 45, Suffix = " ms", Callback = function(v) S.RapidRate = v end }), "fc_rapid_rate")
+	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("ヒットマーカー", { Flag = "fc_hitmark", Default = true, Desc = "弾が当たった瞬間に照準へ×印を一瞬出す", Callback = function(v) S.Hitmark = v end }), "fc_hitmark")
+	TabCombat:Section("武器")
+	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("リコイル無効", { Flag = "fc_norecoil", Default = false, Desc = "武器設定のリコイル値を0化+発射中の視点ブレ戻し", Callback = function(v) S.NoRecoil = v if not v then recoilApply(false) end end }), "fc_norecoil")
+	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("拡散無効", { Flag = "fc_nospread", Default = false, Callback = function(v) S.NoSpread = v if not v then recoilApply(false) end end }), "fc_nospread")
+	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("ヒットボックス拡大", { Flag = "fc_hb", Default = false, Callback = function(v) S.Hitbox = v if not v then sizeRestoreAll() end end }), "fc_hb")
+	regElem(TabCombat:Slider("ヒットボックスの大きさ", { Flag = "fc_hb_size", Min = 2, Max = 10, Default = 4, Decimals = 1, Callback = function(v) S.HitboxSize = v end }), "fc_hb_size")
+	regElem(TabCombat:Dropdown("ヒットボックスの部位", { Flag = "fc_hb_part", Options = { "頭", "胸", "両方" }, Default = "頭", Callback = function(v) S.HitboxPart = v end }), "fc_hb_part")
+	FEAT[#FEAT + 1] = regElem(TabCombat:Toggle("近接オーラ", { Flag = "fc_knife", Default = false, Desc = "近接武器を持った時だけ近くの敵を斬る", Callback = function(v) S.Knife = v end }), "fc_knife")
+	regElem(TabCombat:Slider("近接の範囲", { Flag = "fc_knife_range", Min = 6, Max = 25, Default = 14, Suffix = " studs", Callback = function(v) S.KnifeRange = v end }), "fc_knife_range")
 
 	local TabEsp = Window:Tab("ESP")
-	FEAT[#FEAT + 1] = TabEsp:Toggle("ESP", { Flag = "fc_esp", Default = false, Desc = "コーナーボックス式。壁越しは赤、見えてる敵は緑", Callback = function(v) S.Esp = v if not v then for _, e in pairs(espPool) do espHide(e) end end end })
-	TabEsp:Toggle("名前", { Flag = "fc_esp_name", Default = true, Callback = function(v) S.EspName = v end })
-	TabEsp:Toggle("体力バー+数値", { Flag = "fc_esp_hp", Default = true, Callback = function(v) S.EspHp = v end })
-	TabEsp:Toggle("距離", { Flag = "fc_esp_dist", Default = true, Callback = function(v) S.EspDist = v end })
-	TabEsp:Toggle("武器名", { Flag = "fc_esp_weapon", Default = true, Callback = function(v) S.EspWeapon = v end })
-	TabEsp:Toggle("エージェント表示", { Flag = "fc_esp_agent", Default = false, Callback = function(v) S.EspAgent = v end })
-	TabEsp:Toggle("ヘッドドット", { Flag = "fc_esp_dot", Default = true, Callback = function(v) S.EspDot = v end })
-	FEAT[#FEAT + 1] = TabEsp:Toggle("画面外の矢印", { Flag = "fc_esp_arrow", Default = false, Desc = "画面の外にいる敵の方向を画面端の矢印で示す", Callback = function(v) S.EspArrow = v end })
-	TabEsp:Slider("線の太さ", { Flag = "fc_esp_thick", Min = 1, Max = 4, Default = 2, Callback = function(v) S.EspThick = v end })
-	TabEsp:Slider("最大距離", { Flag = "fc_esp_max", Min = 100, Max = 2000, Default = 900, Suffix = " studs", Callback = function(v) S.EspMax = v end })
-	TabEsp:ColorPicker("壁越しの色", { Flag = "fc_esp_color", Default = Color3.fromRGB(255, 70, 70), Callback = function(v) S.EspColor = v end })
-	TabEsp:ColorPicker("可視の色", { Flag = "fc_esp_viscolor", Default = Color3.fromRGB(80, 255, 120), Callback = function(v) S.EspVisColor = v end })
+	FEAT[#FEAT + 1] = regElem(TabEsp:Toggle("ESP", { Flag = "fc_esp", Default = false, Desc = "コーナーボックス式。壁越しは赤、見えてる敵は緑", Callback = function(v) S.Esp = v if not v then for _, e in pairs(espPool) do espHide(e) end end end }), "fc_esp")
+	TabEsp:Section("表示項目")
+	regElem(TabEsp:Toggle("名前", { Flag = "fc_esp_name", Default = true, Callback = function(v) S.EspName = v end }), "fc_esp_name")
+	regElem(TabEsp:Toggle("体力バー+数値", { Flag = "fc_esp_hp", Default = true, Callback = function(v) S.EspHp = v end }), "fc_esp_hp")
+	regElem(TabEsp:Toggle("距離", { Flag = "fc_esp_dist", Default = true, Callback = function(v) S.EspDist = v end }), "fc_esp_dist")
+	regElem(TabEsp:Toggle("武器名", { Flag = "fc_esp_weapon", Default = true, Callback = function(v) S.EspWeapon = v end }), "fc_esp_weapon")
+	regElem(TabEsp:Toggle("エージェント表示", { Flag = "fc_esp_agent", Default = false, Callback = function(v) S.EspAgent = v end }), "fc_esp_agent")
+	regElem(TabEsp:Toggle("ヘッドドット", { Flag = "fc_esp_dot", Default = true, Callback = function(v) S.EspDot = v end }), "fc_esp_dot")
+	FEAT[#FEAT + 1] = regElem(TabEsp:Toggle("画面外の矢印", { Flag = "fc_esp_arrow", Default = false, Desc = "画面の外にいる敵の方向を画面端の矢印で示す", Callback = function(v) S.EspArrow = v end }), "fc_esp_arrow")
+	TabEsp:Section("見た目")
+	regElem(TabEsp:Slider("線の太さ", { Flag = "fc_esp_thick", Min = 1, Max = 4, Default = 2, Callback = function(v) S.EspThick = v end }), "fc_esp_thick")
+	regElem(TabEsp:Slider("最大距離", { Flag = "fc_esp_max", Min = 100, Max = 2000, Default = 900, Suffix = " studs", Callback = function(v) S.EspMax = v end }), "fc_esp_max")
+	regElem(TabEsp:ColorPicker("壁越しの色", { Flag = "fc_esp_color", Default = Color3.fromRGB(255, 70, 70), Callback = function(v) S.EspColor = v end }), "fc_esp_color")
+	regElem(TabEsp:ColorPicker("可視の色", { Flag = "fc_esp_viscolor", Default = Color3.fromRGB(80, 255, 120), Callback = function(v) S.EspVisColor = v end }), "fc_esp_viscolor")
 
 	local TabMove = Window:Tab("移動")
-	FEAT[#FEAT + 1] = TabMove:Toggle("速度変更", { Flag = "fc_speed_on", Default = false, Callback = function(v) S.SpeedOn = v if not v then local _, h = myChar() if h and type(h.WalkSpeed) == "number" and h.WalkSpeed > 0 then h.WalkSpeed = 16 end end end })
-	TabMove:Slider("速度", { Flag = "fc_speed", Min = 16, Max = 80, Default = 24, Callback = function(v) S.SpeedVal = v end })
-	FEAT[#FEAT + 1] = TabMove:Toggle("ジャンプ力変更", { Flag = "fc_jump_on", Default = false, Callback = function(v) S.JumpOn = v end })
-	TabMove:Slider("ジャンプ力", { Flag = "fc_jump", Min = 50, Max = 150, Default = 60, Callback = function(v) S.JumpVal = v end })
-	FEAT[#FEAT + 1] = TabMove:Toggle("無限ジャンプ", { Flag = "fc_infjump", Default = false, Callback = function(v) S.InfJump = v end })
-	FEAT[#FEAT + 1] = TabMove:Toggle("フライ", { Flag = "fc_fly", Default = false, Desc = "画面の↑↓ボタンで上下", Callback = function(v) S.Fly = v flySet(v) if upBtn then upBtn.Visible = v end if downBtn then downBtn.Visible = v end end })
-	TabMove:Slider("フライ速度", { Flag = "fc_fly_speed", Min = 10, Max = 200, Default = 55, Callback = function(v) S.FlySpeed = v end })
-	FEAT[#FEAT + 1] = TabMove:Toggle("バニーホップ", { Flag = "fc_bhop", Default = false, Desc = "発射しながら着地した瞬間に自動で跳ぶ", Callback = function(v) S.Bhop = v end })
-	FEAT[#FEAT + 1] = TabMove:Toggle("落下したら戻る", { Flag = "fc_antivoid", Default = false, Callback = function(v) S.AntiVoid = v end })
-	FEAT[#FEAT + 1] = TabMove:Toggle("壁抜け", { Flag = "fc_noclip", Default = false, Callback = function(v) S.NoClip = v end })
+	FEAT[#FEAT + 1] = regElem(TabMove:Toggle("フライ", { Flag = "fc_fly", Default = false, Desc = "画面の↑↓ボタンで上下", Callback = function(v) S.Fly = v flySet(v) if upBtn then upBtn.Visible = v end if downBtn then downBtn.Visible = v end end }), "fc_fly")
+	regElem(TabMove:Slider("フライ速度", { Flag = "fc_fly_speed", Min = 10, Max = 200, Default = 55, Callback = function(v) S.FlySpeed = v end }), "fc_fly_speed")
+	FEAT[#FEAT + 1] = regElem(TabMove:Toggle("壁抜け", { Flag = "fc_noclip", Default = false, Callback = function(v) S.NoClip = v end }), "fc_noclip")
+	FEAT[#FEAT + 1] = regElem(TabMove:Toggle("無限ジャンプ", { Flag = "fc_infjump", Default = false, Callback = function(v) S.InfJump = v end }), "fc_infjump")
+	FEAT[#FEAT + 1] = regElem(TabMove:Toggle("バニーホップ", { Flag = "fc_bhop", Default = false, Desc = "発射しながら着地した瞬間に自動で跳ぶ", Callback = function(v) S.Bhop = v end }), "fc_bhop")
+	FEAT[#FEAT + 1] = regElem(TabMove:Toggle("落下したら戻る", { Flag = "fc_antivoid", Default = false, Callback = function(v) S.AntiVoid = v end }), "fc_antivoid")
+	FEAT[#FEAT + 1] = regElem(TabMove:Toggle("速度変更", { Flag = "fc_speed_on", Default = false, Callback = function(v) S.SpeedOn = v if not v then local _, h = myChar() if h and type(h.WalkSpeed) == "number" and h.WalkSpeed > 0 then h.WalkSpeed = 16 end end end }), "fc_speed_on")
+	regElem(TabMove:Slider("速度", { Flag = "fc_speed", Min = 16, Max = 80, Default = 24, Callback = function(v) S.SpeedVal = v end }), "fc_speed")
+	FEAT[#FEAT + 1] = regElem(TabMove:Toggle("ジャンプ力変更", { Flag = "fc_jump_on", Default = false, Callback = function(v) S.JumpOn = v end }), "fc_jump_on")
+	regElem(TabMove:Slider("ジャンプ力", { Flag = "fc_jump", Min = 50, Max = 150, Default = 60, Callback = function(v) S.JumpVal = v end }), "fc_jump")
 
 	local TabSys = Window:Tab("設定")
-	FEAT[#FEAT + 1] = TabSys:Toggle("視野角を変更", { Flag = "fc_camfov_on", Default = false, Callback = function(v) S.CamFovOn = v if not v then local c = Workspace.CurrentCamera if c then c.FieldOfView = 70 end end end })
-	TabSys:Slider("視野角", { Flag = "fc_camfov", Min = 70, Max = 120, Default = 100, Callback = function(v) S.CamFov = v end })
-	FEAT[#FEAT + 1] = TabSys:Toggle("照準を表示", { Flag = "fc_cross", Default = false, Callback = function(v) S.Cross = v end })
-	FEAT[#FEAT + 1] = TabSys:Toggle("ステータス表示", { Flag = "fc_status", Default = false, Desc = "FPS / Ping / 敵の数 / ロック中の相手を左上に出す", Callback = function(v) S.Status = v end })
+	FEAT[#FEAT + 1] = regElem(TabSys:Toggle("視野角を変更", { Flag = "fc_camfov_on", Default = false, Callback = function(v) S.CamFovOn = v if not v then local c = Workspace.CurrentCamera if c then c.FieldOfView = 70 end end end }), "fc_camfov_on")
+	regElem(TabSys:Slider("視野角", { Flag = "fc_camfov", Min = 70, Max = 120, Default = 100, Callback = function(v) S.CamFov = v end }), "fc_camfov")
+	FEAT[#FEAT + 1] = regElem(TabSys:Toggle("照準を表示", { Flag = "fc_cross", Default = false, Callback = function(v) S.Cross = v end }), "fc_cross")
+	FEAT[#FEAT + 1] = regElem(TabSys:Toggle("ステータス表示", { Flag = "fc_status", Default = false, Desc = "FPS / Ping / 敵の数 / ロック中の相手を左上に出す", Callback = function(v) S.Status = v end }), "fc_status")
+	FEAT[#FEAT + 1] = regElem(TabSys:Toggle("FPS最適化", { Flag = "fc_opt", Default = false, Desc = "影・パーティクル等を切る。OFFで完全復元", Callback = function(v) S.Opt = v optSet(v) end }), "fc_opt")
+	regElem(TabSys:Dropdown("最適化の強さ", { Flag = "fc_opt_level", Options = { "軽", "中", "強" }, Default = "中", Callback = function(v) S.OptLevel = v if S.Opt then optSet(false) optSet(true) end end }), "fc_opt_level")
+	regElem(TabSys:Dropdown("FPS上限", { Flag = "fc_fpscap", Options = { "無制限", "120", "60", "30" }, Default = "無制限", Callback = function(v) S.FpsCap = v if fpsCapApply then fpsCapApply() end end }), "fc_fpscap")
 	TabSys:Button("設定を保存", function()
 		if saveConfig() then if OSAGE then pcall(function() OSAGE:Notify("保存した") end) end
 		elseif OSAGE then pcall(function() OSAGE:Notify("保存できない環境") end) end
 	end)
 	TabSys:Button("設定を読み込む", function()
-		if loadConfig() then if OSAGE then pcall(function() OSAGE:Notify("読み込んだ。UI表示は再実行で反映") end) end
+		if loadAndSync() then if OSAGE then pcall(function() OSAGE:Notify("読み込んだ") end) end
 		elseif OSAGE then pcall(function() OSAGE:Notify("設定ファイルが無い") end) end
 	end)
-	FEAT[#FEAT + 1] = TabSys:Toggle("FPS最適化", { Flag = "fc_opt", Default = false, Desc = "影・パーティクル等を切る。OFFで完全復元", Callback = function(v) S.Opt = v optSet(v) end })
-	TabSys:Dropdown("最適化の強さ", { Flag = "fc_opt_level", Options = { "軽", "中", "強" }, Default = "中", Callback = function(v) S.OptLevel = v if S.Opt then optSet(false) optSet(true) end end })
-	TabSys:Dropdown("FPS上限", { Flag = "fc_fpscap", Options = { "無制限", "120", "60", "30" }, Default = "無制限", Callback = function(v) S.FpsCap = v fpsCapApply() end })
 	TabSys:Button("全機能OFF", function()
 		for _, t in ipairs(FEAT) do pcall(function() t:Set(false) end) end
 		S.Locked = nil
 		if OSAGE then pcall(function() OSAGE:Notify("全機能OFF") end) end
 	end)
-	TabSys:Paragraph("Fearless Contract専用。銃の内部仕様は非公開のため、発射はActivate+クリックの汎用方式。")
 	TabSys:Button("再参加", function() pcall(function() TeleportService:Teleport(PLACE_ID, LP) end) end)
 	TabSys:Button("アンロード", { DoubleClick = true, Callback = function() S.Unload() end })
+	TabSys:Paragraph("Fearless Contract専用。銃の内部仕様は非公開のため、発射はActivate+クリックの汎用方式。")
 end
 
+pcall(loadConfig)
 local uiOk = false
 if not FALLBACK then uiOk = pcall(buildOsageUI) end
 if not uiOk then pcall(buildFallbackUI) end
+pcall(loadAndSync)
 
 local touchFireInput = nil
 conn(UIS.InputBegan, function(input, processed)
@@ -1525,6 +1736,8 @@ conn(UIS.JumpRequest, function()
 	if hum then pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end) end
 end)
 conn(Players.PlayerRemoving, function(p)
+	trackDirty = true
+	hookedPlayers[p] = nil
 	espRemove(p)
 	cache.hp[p] = nil
 	visMap[p] = nil
@@ -1542,7 +1755,6 @@ local hbAcc, recAcc = 0, 0
 conn(RunService.Heartbeat, function(dt)
 	if not S.Running then return end
 	local now = os.clock()
-	xcall(triggerStep, now)
 	xcall(rapidStep, now)
 	xcall(knifeStep, now)
 	xcall(moveStep, now)
@@ -1564,12 +1776,16 @@ conn(RunService.Heartbeat, function(dt)
 	end
 end)
 
-conn(RunService.RenderStepped, function()
-	if not S.Running then return end
-	xcall(aimStep)
+local function mainStep(dt)
+	xcall(aimStep, dt)
 	xcall(noRecoilCamStep)
 	xcall(flyStep)
 	xcall(espStep)
+end
+conn(RunService.RenderStepped, function(dt)
+	if not S.Running then return end
+	if type(dt) ~= "number" or dt <= 0 or dt > 0.5 then dt = 1 / 60 end
+	xcall(mainStep, dt)
 end)
 
 function S.Unload()
