@@ -56,12 +56,10 @@ end
 local AIM = { los = 0, losA = 0, lockSince = 0, lockSeen = 0, velTrack = {}, lastHit = {}, partOrder = { "頭", "胸", "中心" }, losFilter = {}, smokeF = nil, pingCache = nil, pingAt = 0, firePath = nil, lastTrigger = 0, lastTrigFire = 0, lastKnife = 0, pickP = nil, pickPart = nil }
 local CACHE = { list = {}, alist = {}, tlist = {}, at = 0, fullAt = 0, dirty = true, hooked = {} }
 local ESP = { pool = {}, draw = 0, frame = 0, stepN = 0, itemOff = {}, visCursor = 0, visMap = {}, warnText = nil, ren = {}, off = {}, renN = 0, offN = 0, teamCol = Color3.fromRGB(100, 190, 255), scanAt = 0, pickItems = {}, objItems = {}, pickDraws = {}, pickF = nil, objF = nil }
-local OPT = { level = 0, applied = { false, false, false, false }, snaps = {
-	setmetatable({}, { __mode = "k" }),
-	setmetatable({}, { __mode = "k" }),
-	setmetatable({}, { __mode = "k" }),
-	setmetatable({}, { __mode = "k" }),
-}, terrOrig = nil, qualOrig = nil, qualStuck = false, connWs = nil, connLight = nil, stripQueue = {}, flatQueue = {}, mismatch = nil, terrainDeco = false }
+local OPT = { level = 0, applied = { false, false, false, false },
+	orig = setmetatable({}, { __mode = "k" }), claim = setmetatable({}, { __mode = "k" }),
+	mem = { setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" }) },
+	terrOrig = nil, qualOrig = nil, qualStuck = false, connWs = nil, connLight = nil, pend = {}, pendHead = 1, pendSet = {}, cov = { enq = 0, done = 0, seen = { 0, 0, 0, 0 }, wrote = { 0, 0, 0, 0 } }, fpsOrig = nil, restoreSkipped = 0, mismatch = nil, terrainDeco = false }
 local LM = { orig = nil }
 local MOV = { flyAtt = nil, flyLv = nil, flyAo = nil, flyHrp = nil, up = false, down = false, noclipOrig = {}, noclipOn = false, aimHeld = false, holdGui = nil, flyGui = nil, lastAfk = 0, afkCount = 0 }
 local NET = { remote = nil, conn = nil, hitFor = nil }
@@ -490,11 +488,13 @@ do
 local function hookPlayer(p)
 	if not p or CACHE.hooked[p] then return end
 	CACHE.hooked[p] = true
-	pcall(function()
+	local okC, c = pcall(function()
 		if p.CharacterAdded then
-			conn(p.CharacterAdded, function() CACHE.dirty = true end)
+			return conn(p.CharacterAdded, function() CACHE.dirty = true end)
 		end
+		return nil
 	end)
+	if okC and c then CACHE.hooked[p] = c end
 end
 if Players.PlayerAdded then
 	conn(Players.PlayerAdded, function(p)
@@ -1919,161 +1919,296 @@ S._lmOrig = function() return LM.orig end
 regCleanup(lmRestore)
 
 do
-local function optSnap(snap, obj, prop)
-	local t = snap[obj]
-	if not t then t = {} snap[obj] = t end
-	if t[prop] == nil then
+-- ===== 軽量化 (v15: キュー駆動 + 時間予算 + カバー率計測) =====
+-- v14 までの問題: 有効化時に全走査を同期実行 (スパイク)、DescendantAdded ハンドラ内で
+-- 判定ウォークを何度も繰り返して即時適用 (churn が最悪構成)、flatScope の二重評価、
+-- HeldGuns/Map の未キャッシュ検索、適用範囲の不整合 (L1 がカメラ配下と Pickups/
+-- Objective 配下を守っていなかった)、SpecialMesh 未対応、setfpscap の一方向残留、
+-- 適用の完了を測る手段が無い。
+-- v15: ハンドラはキュー追加のみ (O(1))。適用は house フェーズで時間予算つきに処理し、
+-- 初期走査は「非BasePart→BasePart のカメラ近傍順」に投入する。分類 (除外/Map所属) は
+-- 祖先ウォーク1回で一括判定する。
+local OPT_BUDGET_S = 0.0012
+local OPT_MAX_PER_FRAME = 400
+local OPT_MIN_PER_FRAME = 24
+
+local heldGunsF, mapFRef = nil, nil
+local function heldGunsFolder()
+	local f = heldGunsF
+	if f and f.Parent == Workspace then return f end
+	local nf = Workspace:FindFirstChild("HeldGuns")
+	heldGunsF = nf
+	return nf
+end
+local function mapFolder()
+	local f = mapFRef
+	if f and f.Parent == Workspace then return f end
+	local nf = Workspace:FindFirstChild("Map")
+	mapFRef = nf
+	return nf
+end
+
+-- 原状は単一ストア OPT.orig に「最初に記録した値が常に勝つ」で保持し、
+-- カテゴリごとの保持は OPT.mem[cat] + プロパティ単位の参照カウント OPT.claim で管理する。
+-- あるプロパティは最後のクレームが外れた時だけ原状へ戻る。パーツが Map の内外を
+-- 行き来しても (flat で潰れた後に Map へ入る等) 原状が化けないための構造。
+local function optClaimWrite(cat, obj, prop, val)
+	local o = OPT.orig[obj]
+	if not o then o = {} OPT.orig[obj] = o end
+	if o[prop] == nil then
 		local ok, v = pcall(function() return obj[prop] end)
-		if ok then t[prop] = v end
+		if ok then o[prop] = v end
 	end
-end
-local function optWrite(snap, obj, prop, val)
-	optSnap(snap, obj, prop)
+	local m = OPT.mem[cat][obj]
+	if not m then m = {} OPT.mem[cat][obj] = m end
+	if not m[prop] then
+		m[prop] = true
+		local c = OPT.claim[obj]
+		if not c then c = {} OPT.claim[obj] = c end
+		c[prop] = (c[prop] or 0) + 1
+	end
 	pcall(function() obj[prop] = val end)
+	return true
 end
-local function optExcluded(inst)
+local function optReleaseCat(cat, obj)
+	local m = OPT.mem[cat][obj]
+	if not m then return 0 end
+	OPT.mem[cat][obj] = nil
+	local mism = 0
+	local c = OPT.claim[obj]
+	local o = OPT.orig[obj]
+	for prop in pairs(m) do
+		if c and c[prop] then
+			c[prop] -= 1
+			if c[prop] <= 0 then
+				c[prop] = nil
+				if o and o[prop] ~= nil then
+					local okW = pcall(function() obj[prop] = o[prop] end)
+					local ok, cur = pcall(function() return obj[prop] end)
+					if ok and cur ~= o[prop] then
+						mism += 1
+					elseif not ok and not okW then
+						-- 読みも書きもできない (破棄済み等) は戻す対象が無いので不一致に数えない
+						OPT.restoreSkipped += 1
+					end
+					o[prop] = nil
+				end
+			end
+		end
+	end
+	if o and not next(o) then OPT.orig[obj] = nil end
+	if c and not next(c) then OPT.claim[obj] = nil end
+	return mism
+end
+local function optReleaseAll(cat)
+	local mism = 0
+	local keys = {}
+	for obj in pairs(OPT.mem[cat]) do keys[#keys + 1] = obj end
+	for _, obj in ipairs(keys) do mism += optReleaseCat(cat, obj) end
+	return mism
+end
+
+-- 祖先を最大64段たどり、除外 (excl) と Map 所属 (inMap) を1回のウォークで判定する。
+-- 除外: Smokes/HeldGuns フォルダ (参照 or 名前)、Humanoid を持つ Model (キャラ)、
+-- カメラ配下 (ビューモデル)、Pickups/Objective 配下。名前判定は LOS 側 isSmokeHit と
+-- 同じ流儀 (名前に smoke を含む祖先はスモーク扱い = 安全側に倒す)。
+local function optClassify(inst)
 	local sf = AIM.smokeFolder()
-	local okH, hg = pcall(function() return Workspace:FindFirstChild("HeldGuns") end)
-	if not okH then hg = nil end
+	local hg = heldGunsFolder()
+	local mf = mapFolder()
+	local pf = ESP.folderCached("Pickups", "pickF")
+	local of = ESP.folderCached("Objective", "objF")
+	local cam = Workspace.CurrentCamera
+	local excl, inMap = false, false
 	local cur = inst
-	for _ = 1, 16 do
-		if not cur then return false end
-		if sf and cur == sf then return true end
-		if hg and cur == hg then return true end
-		local okM, isModel = pcall(function() return cur:IsA("Model") end)
-		if okM and isModel then
-			local okHm, hum = pcall(function() return cur:FindFirstChildOfClass("Humanoid") end)
-			if okHm and hum then return true end
+	for _ = 1, 64 do
+		if not cur then break end
+		if cur == sf or cur == hg or (pf and cur == pf) or (of and cur == of) or (cam and cur == cam) then excl = true end
+		if mf and cur == mf then inMap = true end
+		if not excl then
+			local okN, nm = pcall(function() return cur.Name end)
+			if okN and type(nm) == "string" then
+				local low = string.lower(nm)
+				if string.find(low, "smoke", 1, true) or low == "heldguns" then excl = true end
+			end
+		end
+		if not excl then
+			local okM, isModel = pcall(function() return cur:IsA("Model") end)
+			if okM and isModel then
+				local okH, hum = pcall(function() return cur:FindFirstChildOfClass("Humanoid") end)
+				if okH and hum then excl = true end
+			end
 		end
 		local okP, par = pcall(function() return cur.Parent end)
-		if not okP then return false end
+		if not okP then break end
 		cur = par
 	end
-	return false
+	return excl, inMap
 end
-local function optInMap(inst)
-	local okM, mf = pcall(function() return Workspace:FindFirstChild("Map") end)
-	if not okM or not mf then return false end
-	local cur = inst
-	for _ = 1, 24 do
-		if not cur then return false end
-		if cur == mf then return true end
-		local okP, par = pcall(function() return cur.Parent end)
-		if not okP then return false end
-		cur = par
-	end
-	return false
-end
-local function optApplyCoreInst(inst)
+
+local function optApplyCoreInst(inst, excl)
+	if excl then return false end
 	local hit = false
 	local okA = pcall(function() hit = inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Beam") end)
-	if okA and hit and not optExcluded(inst) then optWrite(OPT.snaps[1], inst, "Enabled", false) end
+	if okA and hit then return optClaimWrite(1, inst, "Enabled", false) end
+	return false
 end
 local OPT_POSTFX = { BloomEffect = true, SunRaysEffect = true, DepthOfFieldEffect = true, BlurEffect = true }
 local function optApplyExtInst(inst)
 	local okN, cn = pcall(function() return inst.ClassName end)
 	if okN and OPT_POSTFX[cn] then
-		optWrite(OPT.snaps[2], inst, "Enabled", false)
-		return
+		return optClaimWrite(2, inst, "Enabled", false)
 	end
 	local okAt, isAt = pcall(function() return inst:IsA("Atmosphere") end)
 	if okAt and isAt then
-		optWrite(OPT.snaps[2], inst, "Density", 0)
-		optWrite(OPT.snaps[2], inst, "Offset", 0)
+		local w = optClaimWrite(2, inst, "Density", 0)
+		optClaimWrite(2, inst, "Offset", 0)
+		return w
 	end
+	return false
 end
-local function optStripInst(inst)
-	if optExcluded(inst) then return end
+-- L3 (Map内) と L4 (全体) で同一の「剥がし」内容。違うのは適用範囲とカテゴリだけ。
+local function optStripLike(cat, inst)
+	local wrote = false
 	local okM, isMesh = pcall(function() return inst:IsA("MeshPart") end)
 	if okM and isMesh then
-		optWrite(OPT.snaps[3], inst, "TextureID", "")
+		if optClaimWrite(cat, inst, "TextureID", "") then wrote = true end
 		local okE, rf = pcall(function() return Enum.RenderFidelity.Performance end)
-		if okE and rf ~= nil then optWrite(OPT.snaps[3], inst, "RenderFidelity", rf) end
+		if okE and rf ~= nil and optClaimWrite(cat, inst, "RenderFidelity", rf) then wrote = true end
 		local okE2, sm = pcall(function() return Enum.Material.SmoothPlastic end)
-		if okE2 and sm ~= nil then optWrite(OPT.snaps[3], inst, "Material", sm) end
-		optWrite(OPT.snaps[3], inst, "CastShadow", false)
-		return
+		if okE2 and sm ~= nil and optClaimWrite(cat, inst, "Material", sm) then wrote = true end
+		if optClaimWrite(cat, inst, "CastShadow", false) then wrote = true end
+		return wrote
 	end
 	local okB, isPart = pcall(function() return inst:IsA("BasePart") end)
 	if okB and isPart then
 		local okE2, sm = pcall(function() return Enum.Material.SmoothPlastic end)
-		if okE2 and sm ~= nil then optWrite(OPT.snaps[3], inst, "Material", sm) end
-		optWrite(OPT.snaps[3], inst, "CastShadow", false)
+		if okE2 and sm ~= nil and optClaimWrite(cat, inst, "Material", sm) then wrote = true end
+		if optClaimWrite(cat, inst, "CastShadow", false) then wrote = true end
+		return wrote
 	end
-end
-local function flatScope(inst)
-	local okT, isTerr = pcall(function() return inst:IsA("Terrain") end)
-	if okT and isTerr then return false end
-	local cam = Workspace.CurrentCamera
-	local pf = ESP.folderCached("Pickups", "pickF")
-	local of = ESP.folderCached("Objective", "objF")
-	local cur = inst
-	for _ = 1, 24 do
-		if not cur then break end
-		if cam and cur == cam then return false end
-		if pf and cur == pf then return false end
-		if of and cur == of then return false end
-		local okP, par = pcall(function() return cur.Parent end)
-		if not okP then break end
-		cur = par
-	end
-	if optExcluded(inst) then return false end
-	return true
-end
-S._flatScope = flatScope
-local function optFlatInst(inst)
-	if not flatScope(inst) then return end
-	local okM, isMesh = pcall(function() return inst:IsA("MeshPart") end)
-	if okM and isMesh then
-		optWrite(OPT.snaps[4], inst, "TextureID", "")
-		local okE, rf = pcall(function() return Enum.RenderFidelity.Performance end)
-		if okE and rf ~= nil then optWrite(OPT.snaps[4], inst, "RenderFidelity", rf) end
-		local okE2, sm = pcall(function() return Enum.Material.SmoothPlastic end)
-		if okE2 and sm ~= nil then optWrite(OPT.snaps[4], inst, "Material", sm) end
-		optWrite(OPT.snaps[4], inst, "CastShadow", false)
-		return
-	end
-	local okB, isPart = pcall(function() return inst:IsA("BasePart") end)
-	if okB and isPart then
-		local okE2, sm = pcall(function() return Enum.Material.SmoothPlastic end)
-		if okE2 and sm ~= nil then optWrite(OPT.snaps[4], inst, "Material", sm) end
-		optWrite(OPT.snaps[4], inst, "CastShadow", false)
-		return
+	local okS, isSM = pcall(function() return inst:IsA("SpecialMesh") end)
+	if okS and isSM then
+		if optClaimWrite(cat, inst, "TextureId", "") then wrote = true end
+		return wrote
 	end
 	local okC, cn = pcall(function() return inst.ClassName end)
 	if okC and (cn == "Texture" or cn == "Decal") then
-		optWrite(OPT.snaps[4], inst, "Texture", "")
-		return
+		if optClaimWrite(cat, inst, "Texture", "") then wrote = true end
+		return wrote
 	end
 	if okC and cn == "SurfaceAppearance" then
-		optWrite(OPT.snaps[4], inst, "ColorMap", "")
+		if optClaimWrite(cat, inst, "ColorMap", "") then wrote = true end
+	end
+	return wrote
+end
+local function optStripInst(inst, excl)
+	if excl then return false end
+	return optStripLike(3, inst)
+end
+local function flatScopeCls(inst, excl)
+	if excl then return false end
+	local okT, isTerr = pcall(function() return inst:IsA("Terrain") end)
+	if okT and isTerr then return false end
+	return true
+end
+local function optFlatInst(inst, excl)
+	if not flatScopeCls(inst, excl) then return false end
+	return optStripLike(4, inst)
+end
+S._flatScope = function(inst) local e = optClassify(inst) return flatScopeCls(inst, e) end
+S._optFlatInst = function(inst) local e = optClassify(inst) return optFlatInst(inst, e) end
+
+local function optProcessInst(inst)
+	local excl, inMap = optClassify(inst)
+	if excl then
+		-- 除外側へ移動した個体は保持を手放して原状へ戻す
+		optReleaseCat(1, inst)
+		optReleaseCat(2, inst)
+		optReleaseCat(3, inst)
+		optReleaseCat(4, inst)
+		return
+	end
+	if OPT.applied[1] then
+		OPT.cov.seen[1] += 1
+		if not OPT.mem[1][inst] and optApplyCoreInst(inst, excl) then OPT.cov.wrote[1] += 1 end
+	else
+		optReleaseCat(1, inst)
+	end
+	if OPT.applied[2] then
+		OPT.cov.seen[2] += 1
+		if not OPT.mem[2][inst] and optApplyExtInst(inst) then OPT.cov.wrote[2] += 1 end
+	else
+		optReleaseCat(2, inst)
+	end
+	if OPT.applied[3] and inMap then
+		OPT.cov.seen[3] += 1
+		if not OPT.mem[3][inst] and optStripInst(inst, excl) then OPT.cov.wrote[3] += 1 end
+	else
+		optReleaseCat(3, inst)
+	end
+	if OPT.applied[4] then
+		OPT.cov.seen[4] += 1
+		if not OPT.mem[4][inst] and optFlatInst(inst, excl) then OPT.cov.wrote[4] += 1 end
+	else
+		optReleaseCat(4, inst)
 	end
 end
-S._optFlatInst = optFlatInst
-local function optScanCore()
-	for _, v in ipairs(Workspace:GetDescendants()) do optApplyCoreInst(v) end
-	local okL, des = pcall(function() return Lighting:GetDescendants() end)
-	if okL and des then for _, v in ipairs(des) do optApplyCoreInst(v) end end
+
+local function optEnqueue(inst)
+	if not inst then return end
+	if OPT.pendSet[inst] then return end
+	OPT.pendSet[inst] = true
+	OPT.pend[#OPT.pend + 1] = inst
+	OPT.cov.enq += 1
 end
-local function optScanFx()
-	local okL, des = pcall(function() return Lighting:GetDescendants() end)
-	if okL and des then for _, v in ipairs(des) do optApplyExtInst(v) end end
-	local okC = pcall(function()
-		local cam = Workspace.CurrentCamera
-		if cam then for _, v in ipairs(cam:GetDescendants()) do optApplyExtInst(v) end end
-	end)
-end
-local function optQueueStrip()
-	local okM, mf = pcall(function() return Workspace:FindFirstChild("Map") end)
-	if okM and mf then
-		for _, v in ipairs(mf:GetDescendants()) do OPT.stripQueue[#OPT.stripQueue + 1] = v end
+local function optEnqueueScan(list)
+	if not list then return end
+	local cam = Workspace.CurrentCamera
+	local cp = nil
+	if cam then
+		local okC, p = pcall(function() return cam.CFrame.Position end)
+		if okC then cp = p end
+	end
+	local parts = nil
+	for _, v in ipairs(list) do
+		local okB, isPart = pcall(function() return v:IsA("BasePart") end)
+		if okB and isPart and cp then
+			if not parts then parts = {} end
+			local okP, pos = pcall(function() return v.Position end)
+			local d = 0
+			if okP and pos then
+				local dx, dy, dz = pos.X - cp.X, pos.Y - cp.Y, pos.Z - cp.Z
+				d = dx * dx + dy * dy + dz * dz
+			end
+			parts[#parts + 1] = { v = v, d = d }
+		else
+			optEnqueue(v)
+		end
+	end
+	if parts then
+		table.sort(parts, function(a, b) return a.d < b.d end)
+		for _, it in ipairs(parts) do optEnqueue(it.v) end
 	end
 end
-local function optQueueFlat()
-	for _, v in ipairs(Workspace:GetDescendants()) do
-		if flatScope(v) then OPT.flatQueue[#OPT.flatQueue + 1] = v end
-	end
+local function optPending()
+	return #OPT.pend - OPT.pendHead + 1
 end
+local function optScanWorkspace()
+	local okD, des = pcall(function() return Workspace:GetDescendants() end)
+	if okD then optEnqueueScan(des) end
+end
+local function optScanLighting()
+	local okD, des = pcall(function() return Lighting:GetDescendants() end)
+	if okD then optEnqueueScan(des) end
+end
+local function optScanCamera()
+	local cam = Workspace.CurrentCamera
+	if not cam then return end
+	local okD, des = pcall(function() return cam:GetDescendants() end)
+	if okD then optEnqueueScan(des) end
+end
+
 local function optApplyTerrain()
 	local okT, terr = pcall(function() return Workspace:FindFirstChildOfClass("Terrain") end)
 	if not okT or not terr then return end
@@ -2104,14 +2239,27 @@ local function optApplyQuality()
 	local okR2, back = pcall(function() return rend.QualityLevel end)
 	OPT.qualStuck = (okR2 and back == target) or false
 end
+-- setfpscap は一方向だった (v9 以来の残留)。getfpscap が使える環境では元の上限を
+-- 保存して L3 解除時に戻す。使えない環境では何もしない (従来通り、監査に明記)。
+local function optApplyFpsCap()
+	if OPT.fpsOrig == nil and type(getfpscap) == "function" then
+		local ok, v = pcall(getfpscap)
+		if ok and type(v) == "number" and v >= 0 and v == v then OPT.fpsOrig = v end
+	end
+	if type(setfpscap) == "function" then pcall(function() setfpscap(60) end) end
+end
+local function optRestoreFpsCap()
+	if OPT.fpsOrig ~= nil then
+		local prev = OPT.fpsOrig
+		OPT.fpsOrig = nil
+		if type(setfpscap) == "function" then pcall(function() setfpscap(prev) end) end
+	end
+end
 local function optEnsureConns()
 	if not OPT.connWs then
 		local ok, c = pcall(function()
 			return Workspace.DescendantAdded:Connect(function(inst)
-				if OPT.applied[1] then optApplyCoreInst(inst) end
-				if OPT.applied[2] then optApplyExtInst(inst) end
-				if OPT.applied[3] and optInMap(inst) then optStripInst(inst) end
-				if OPT.applied[4] then optFlatInst(inst) end
+				if OPT.level > 0 then optEnqueue(inst) end
 			end)
 		end)
 		if ok then OPT.connWs = c end
@@ -2119,29 +2267,11 @@ local function optEnsureConns()
 	if not OPT.connLight then
 		local ok, c = pcall(function()
 			return Lighting.DescendantAdded:Connect(function(inst)
-				if OPT.applied[1] then optApplyCoreInst(inst) end
-				if OPT.applied[2] then optApplyExtInst(inst) end
+				if OPT.level > 0 then optEnqueue(inst) end
 			end)
 		end)
 		if ok then OPT.connLight = c end
 	end
-end
-local function optRestoreSnap(snap)
-	local mism = 0
-	local keys = {}
-	for obj in pairs(snap) do keys[#keys + 1] = obj end
-	for _, obj in ipairs(keys) do
-		local props = snap[obj]
-		if props then
-			for prop, val in pairs(props) do
-				pcall(function() obj[prop] = val end)
-				local ok, cur = pcall(function() return obj[prop] end)
-				if not ok or cur ~= val then mism += 1 end
-			end
-		end
-		snap[obj] = nil
-	end
-	return mism
 end
 local function optRefresh()
 	local want1 = OPT.level >= 1
@@ -2151,48 +2281,50 @@ local function optRefresh()
 	if not want1 and not want2 and not want3 and not want4 then
 		if OPT.connWs then pcall(function() OPT.connWs:Disconnect() end) OPT.connWs = nil end
 		if OPT.connLight then pcall(function() OPT.connLight:Disconnect() end) OPT.connLight = nil end
-		OPT.stripQueue = {}
-		OPT.flatQueue = {}
+		OPT.pend = {}
+		OPT.pendHead = 1
+		OPT.pendSet = {}
 	end
 	if want1 and not OPT.applied[1] then
 		OPT.applied[1] = true
-		optScanCore()
+		optScanWorkspace()
+		optScanLighting()
 	end
 	if want2 and not OPT.applied[2] then
 		OPT.applied[2] = true
-		optScanFx()
+		optScanLighting()
+		optScanCamera()
 		optApplyTerrain()
 	end
 	if want3 and not OPT.applied[3] then
 		OPT.applied[3] = true
-		optQueueStrip()
+		optScanWorkspace()
 		optApplyQuality()
-		if type(setfpscap) == "function" then pcall(function() setfpscap(60) end) end
+		optApplyFpsCap()
 	end
 	if want4 and not OPT.applied[4] then
 		OPT.applied[4] = true
-		optQueueFlat()
+		optScanWorkspace()
 	end
 	if want1 or want2 or want3 or want4 then optEnsureConns() end
 	local restored = nil
 	if not want4 and OPT.applied[4] then
 		OPT.applied[4] = false
-		OPT.flatQueue = {}
-		restored = (restored or 0) + optRestoreSnap(OPT.snaps[4])
+		restored = (restored or 0) + optReleaseAll(4)
 	end
 	if not want3 and OPT.applied[3] then
 		OPT.applied[3] = false
-		OPT.stripQueue = {}
-		restored = (restored or 0) + optRestoreSnap(OPT.snaps[3])
+		restored = (restored or 0) + optReleaseAll(3)
 		if OPT.qualOrig ~= nil then
 			if OPT.qualStuck then pcall(function() settings().Rendering.QualityLevel = OPT.qualOrig end) end
 			OPT.qualOrig = nil
 			OPT.qualStuck = false
 		end
+		optRestoreFpsCap()
 	end
 	if not want2 and OPT.applied[2] then
 		OPT.applied[2] = false
-		restored = (restored or 0) + optRestoreSnap(OPT.snaps[2])
+		restored = (restored or 0) + optReleaseAll(2)
 		if OPT.terrOrig then
 			local terr = OPT.terrOrig._inst
 			if terr then
@@ -2205,7 +2337,7 @@ local function optRefresh()
 	end
 	if not want1 and OPT.applied[1] then
 		OPT.applied[1] = false
-		restored = (restored or 0) + optRestoreSnap(OPT.snaps[1])
+		restored = (restored or 0) + optReleaseAll(1)
 	end
 	if restored ~= nil then OPT.mismatch = restored end
 	lmApply()
@@ -2226,33 +2358,50 @@ S._optLevel = function() return OPT.level end
 S._optMismatch = function() return OPT.mismatch or 0 end
 S._optQualityStuck = function() return OPT.qualStuck end
 S._optState = function() return OPT end
+S._optCoverage = function()
+	return {
+		pending = optPending(),
+		enq = OPT.cov.enq,
+		done = OPT.cov.done,
+		seen = OPT.cov.seen,
+		wrote = OPT.cov.wrote,
+		skipped = OPT.restoreSkipped,
+	}
+end
+S._optSettled = function() return optPending() == 0 end
 local function optSlice()
-	if #OPT.stripQueue == 0 and #OPT.flatQueue == 0 then return end
-	local budget = 250
-	local q = OPT.stripQueue
-	local n = #q
-	if n > 0 then
-		local take = math.min(n, budget)
-		for i = 1, take do
-			local inst = q[i]
-			if inst and OPT.applied[3] then optStripInst(inst) end
+	if OPT.pendHead > #OPT.pend then
+		if #OPT.pend > 0 then
+			OPT.pend = {}
+			OPT.pendHead = 1
+			OPT.pendSet = {}
 		end
-		if take < n then table.move(q, take + 1, n, 1) end
-		for i = n - take + 1, n do q[i] = nil end
-		budget -= take
+		return
 	end
-	if budget > 0 then
-		local q2 = OPT.flatQueue
-		local m = #q2
-		if m > 0 then
-			local take = math.min(m, budget)
-			for i = 1, take do
-				local inst = q2[i]
-				if inst and OPT.applied[4] then optFlatInst(inst) end
-			end
-			if take < m then table.move(q2, take + 1, m, 1) end
-			for i = m - take + 1, m do q2[i] = nil end
+	local t0 = os.clock()
+	local n = 0
+	while OPT.pendHead <= #OPT.pend do
+		local inst = OPT.pend[OPT.pendHead]
+		OPT.pend[OPT.pendHead] = nil
+		OPT.pendHead += 1
+		if inst then
+			OPT.pendSet[inst] = nil
+			xcall(optProcessInst, inst)
+			OPT.cov.done += 1
 		end
+		n += 1
+		if n >= OPT_MAX_PER_FRAME then break end
+		if n >= OPT_MIN_PER_FRAME and n % 8 == 0 and os.clock() - t0 >= OPT_BUDGET_S then break end
+	end
+	if OPT.pendHead > #OPT.pend then
+		OPT.pend = {}
+		OPT.pendHead = 1
+		OPT.pendSet = {}
+	elseif OPT.pendHead > 512 then
+		local last = #OPT.pend
+		table.move(OPT.pend, OPT.pendHead, last, 1)
+		for i = last - OPT.pendHead + 2, last do OPT.pend[i] = nil end
+		OPT.pendHead = 1
 	end
 end
 regCleanup(function() optSetLevel(0) end)
@@ -2298,6 +2447,10 @@ local function destroyGui(g)
 	if g then pcall(function() g:Destroy() end) end
 end
 local function syncHoldBtn()
+	if MOV.holdGui and MOV.holdGui.Parent == nil then
+		MOV.holdGui = nil
+		MOV.aimHeld = false
+	end
 	local want = S.AimMode == "ボタンを押してる間"
 	if want and not MOV.holdGui then
 		MOV.holdGui = makeHoldGui("fh", {
@@ -2310,6 +2463,11 @@ local function syncHoldBtn()
 	end
 end
 local function syncFlyBtns()
+	if MOV.flyGui and MOV.flyGui.Parent == nil then
+		MOV.flyGui = nil
+		MOV.up = false
+		MOV.down = false
+	end
 	if S.Fly and not MOV.flyGui then
 		MOV.flyGui = makeHoldGui("ff", {
 			{ text = "↑", pos = UDim2.new(1, -84, 1, -248), set = function(v) MOV.up = v end },
@@ -2819,6 +2977,8 @@ pcall(loadAndSync)
 
 conn(Players.PlayerRemoving, function(p)
 	CACHE.dirty = true
+	local hc = CACHE.hooked[p]
+	if hc and hc ~= true then pcall(function() hc:Disconnect() end) end
 	CACHE.hooked[p] = nil
 	ESP.remove(p)
 	ESP.visMap[p] = nil
