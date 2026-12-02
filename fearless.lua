@@ -270,6 +270,19 @@ local function myChar()
 	return c, hum, hrp
 end
 
+local function computeTcDistinct()
+	local distinct = {}
+	local n = 0
+	for _, q in ipairs(Players:GetPlayers()) do
+		local okQ, qc = pcall(function() return q.TeamColor end)
+		if okQ and qc ~= nil then
+			local key = tostring(qc)
+			if not distinct[key] then distinct[key] = true n += 1 end
+		end
+	end
+	return n >= 2
+end
+
 local function isEnemy(p)
 	local okT, myTeam = pcall(function() return LP.Team end)
 	local okT2, otTeam = pcall(function() return p.Team end)
@@ -289,16 +302,12 @@ local function isEnemy(p)
 	local okC, myCol = pcall(function() return LP.TeamColor end)
 	local okC2, otCol = pcall(function() return p.TeamColor end)
 	if okC and okC2 and myCol ~= nil and otCol ~= nil then
-		local distinct = {}
-		local n = 0
-		for _, q in ipairs(Players:GetPlayers()) do
-			local okQ, qc = pcall(function() return q.TeamColor end)
-			if okQ and qc ~= nil then
-				local key = tostring(qc)
-				if not distinct[key] then distinct[key] = true n += 1 end
-			end
+		local distinct2 = CACHE.tcDistinct
+		if distinct2 == nil then
+			distinct2 = computeTcDistinct()
+			CACHE.tcDistinct = distinct2
 		end
-		if n >= 2 then
+		if distinct2 then
 			return myCol ~= otCol
 		end
 	end
@@ -500,18 +509,14 @@ local function sampleVel(p, root)
 	local now = os.clock()
 	local st = AIM.velTrack[p]
 	if not st then
-		st = { buf = {}, v = Vector3.new(0, 0, 0), seeded = false, cad = 0, lt = now, lx = pos.X, ly = pos.Y, lz = pos.Z, cx = pos.X, cy = pos.Y, cz = pos.Z, ct = now, px = nil, py = nil, pz = nil, pt = nil }
-		st.buf[1] = { x = pos.X, y = pos.Y, z = pos.Z, at = now }
+		st = { v = Vector3.new(0, 0, 0), seeded = false, cad = 0, lt = now, lx = pos.X, ly = pos.Y, lz = pos.Z, cx = pos.X, cy = pos.Y, cz = pos.Z, ct = now, px = nil, py = nil, pz = nil, pt = nil }
 		AIM.velTrack[p] = st
 		return st.v
 	end
 	local dx, dy, dz = pos.X - st.lx, pos.Y - st.ly, pos.Z - st.lz
 	local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
 	st.lx, st.ly, st.lz = pos.X, pos.Y, pos.Z
-	st.buf[#st.buf + 1] = { x = pos.X, y = pos.Y, z = pos.Z, at = now }
-	if #st.buf > 5 then table.remove(st.buf, 1) end
 	if dist > 60 then
-		st.buf = { { x = pos.X, y = pos.Y, z = pos.Z, at = now } }
 		st.v = Vector3.new(0, 0, 0)
 		st.seeded = false
 		st.cad = 0
@@ -617,6 +622,7 @@ local function refreshCache(force)
 	for i = #list, 1, -1 do list[i] = nil end
 	for i = #alist, 1, -1 do alist[i] = nil end
 	local present = {}
+	CACHE.tcDistinct = computeTcDistinct()
 	for _, p in ipairs(Players:GetPlayers()) do
 		hookPlayer(p)
 		local hum, hrp = baseValid(p)
@@ -672,9 +678,12 @@ CACHE.sampleVel = sampleVel
 end
 
 do
+local LEAD_BUFFER = 0.10
 local function leadFor(pred)
-	local lead = pred * 0.006
-	if lead < 0 then lead = 0 elseif lead > 0.15 then lead = 0.15 end
+	local scale = (tonumber(pred) or 0) / 10
+	if scale < 0 then scale = 0 end
+	local lead = (LEAD_BUFFER + getPing() * 0.5) * scale
+	if lead < 0 then lead = 0 elseif lead > 0.20 then lead = 0.20 end
 	return lead
 end
 S._leadFor = leadFor
@@ -856,9 +865,11 @@ S._fovCircle = function() return fovCircle end
 local crossLines = {}
 local crossDot = nil
 local crossCirc = nil
+local crossTried = false
 local function ensureCross()
 	if type(Drawing) ~= "table" then return end
-	if #crossLines == 0 then
+	if not crossTried then
+		crossTried = true
 		for i = 1, 4 do
 			local ok, l = pcall(function() return Drawing.new("Line") end)
 			if ok then crossLines[i] = l end
@@ -877,6 +888,8 @@ S._crossDraws = function() return crossLines, crossDot, crossCirc end
 
 local statusText = nil
 local wmText = nil
+local wmInit = false
+local lastStatusStr = nil
 local lastOverlayAt = 0
 local fpsEma = 60
 local WM_STR = "discord@kurudojindegomen"
@@ -893,11 +906,14 @@ local function drawOverlays()
 		if ok then wmText = t end
 	end
 	if wmText then
-		wmText.Text = WM_STR
-		wmText.Size = 13
-		wmText.Outline = true
-		wmText.Color = COL_WHITE
-		wmText.Position = Vector2.new(10, 8)
+		if not wmInit then
+			wmInit = true
+			wmText.Text = WM_STR
+			wmText.Size = 13
+			wmText.Outline = true
+			wmText.Color = COL_WHITE
+			wmText.Position = Vector2.new(10, 8)
+		end
 		wmText.Visible = true
 	end
 	if not statusText then
@@ -907,11 +923,15 @@ local function drawOverlays()
 	if statusText then
 		statusText.Visible = S.Status
 		if S.Status then
-			statusText.Text = ("%d FPS / %d ms"):format(math.floor(fpsEma + 0.5), math.floor(getPing() * 1000))
-			statusText.Size = 13
-			statusText.Outline = true
-			statusText.Color = COL_WHITE
-			statusText.Position = Vector2.new(10, 25)
+			local str = ("%d FPS / %d ms"):format(math.floor(fpsEma + 0.5), math.floor(getPing() * 1000))
+			if str ~= lastStatusStr then
+				lastStatusStr = str
+				statusText.Text = str
+				statusText.Size = 13
+				statusText.Outline = true
+				statusText.Color = COL_WHITE
+				statusText.Position = Vector2.new(10, 25)
+			end
 		end
 	end
 end
@@ -927,8 +947,7 @@ UI.getDot = function() return crossDot end
 UI.getCirc = function() return crossCirc end
 regCleanup(function()
 	if fovCircle then pcall(function() fovCircle:Remove() end) fovCircle = nil end
-	for _, l in ipairs(crossLines) do pcall(function() l:Remove() end) end
-	for i = #crossLines, 1, -1 do crossLines[i] = nil end
+	for i = 1, 4 do local l = crossLines[i] if l then pcall(function() l:Remove() end) end crossLines[i] = nil end
 	if crossDot then pcall(function() crossDot:Remove() end) crossDot = nil end
 	if crossCirc then pcall(function() crossCirc:Remove() end) crossCirc = nil end
 	if statusText then pcall(function() statusText:Remove() end) statusText = nil end
@@ -1159,6 +1178,7 @@ S._espPool = ESP.pool
 S._warnText = function() return ESP.warnText end
 S._drawTotal = function() return ESP.draw end
 local ESP_CAP = 420
+local ESP_ITEM_CAP = ESP_CAP - 20
 local function newDraw(kind)
 	local ok, d = pcall(function() return Drawing.new(kind) end)
 	if ok and d then ESP.draw += 1 return d end
@@ -1172,23 +1192,24 @@ local SKEL_PAIRS = {
 	{ "LowerTorso", "RightUpperLeg" }, { "RightUpperLeg", "RightLowerLeg" }, { "RightLowerLeg", "RightFoot" },
 }
 local function ensureDot(e)
-	if e.headDot == nil and ESP.draw + 1 <= ESP_CAP then e.headDot = newDraw("Circle") or false end
+	if e.headDot == nil and ESP.draw + 1 <= ESP_ITEM_CAP then e.headDot = newDraw("Circle") end
 end
 local function ensureTracer(e)
-	if e.tracer == nil and ESP.draw + 1 <= ESP_CAP then e.tracer = newDraw("Line") or false end
+	if e.tracer == nil and ESP.draw + 1 <= ESP_ITEM_CAP then e.tracer = newDraw("Line") end
 end
 local function ensureArrow(e)
-	if e.arrow == nil and ESP.draw + 1 <= ESP_CAP then e.arrow = newDraw("Triangle") or false end
+	if e.arrow == nil and ESP.draw + 1 <= ESP_ITEM_CAP then e.arrow = newDraw("Triangle") end
 end
 local function ensureArrowText(e)
-	if e.arrowText == nil and ESP.draw + 1 <= ESP_CAP then e.arrowText = newDraw("Text") or false end
+	if e.arrowText == nil and ESP.draw + 1 <= ESP_ITEM_CAP then e.arrowText = newDraw("Text") end
 end
 local function ensureDir(e)
-	if e.dirLine == nil and ESP.draw + 1 <= ESP_CAP then e.dirLine = newDraw("Line") or false end
+	if e.dirLine == nil and ESP.draw + 1 <= ESP_ITEM_CAP then e.dirLine = newDraw("Line") end
 end
 local function ensureSkel(e)
-	if e.skel ~= nil then return end
-	if ESP.draw + #SKEL_PAIRS > ESP_CAP then return end
+	if type(e.skel) == "table" then return end
+	if ESP.draw + #SKEL_PAIRS > ESP_ITEM_CAP then e.skel = nil return end
+	e.skel = nil
 	local made = {}
 	for i = 1, #SKEL_PAIRS do
 		local d = newDraw("Line")
@@ -1201,7 +1222,7 @@ local function ensureSkel(e)
 			ESP.draw = math.max(0, ESP.draw - 1)
 			pcall(function() d:Remove() end)
 		end
-		e.skel = false
+		e.skel = nil
 	end
 end
 local function skelPartsOf(e, char)
@@ -1352,7 +1373,7 @@ local function drawPickups(cam)
 			n += 1
 			local d = ESP.pickDraws[n]
 			if not d then
-				if ESP.draw + 1 > ESP_CAP then return end
+				if ESP.draw + 1 > ESP_ITEM_CAP then return end
 				d = newDraw("Text")
 				if not d then return end
 				ESP.pickDraws[n] = d
@@ -1462,7 +1483,7 @@ local ESP_ITEMS = {
 	{ id = "arrowdist", key = "EspArrowDist", list = "off", ensure = ensureArrowText, draw = function(cam, oo)
 		local e = oo.e
 		if not e.arrowText then return end
-		if e._arrowX then
+		if e.arrow and e._arrowX then
 			e.arrowText.Visible = true
 			e.arrowText.Text = tostring(math.floor(oo.dist)) .. "m"
 			e.arrowText.Size = math.max(8, S.EspTextSize - 1)
@@ -1573,8 +1594,8 @@ local function espStep()
 	local seen = {}
 	local nE = #CACHE.list
 	local nT = (S.EspTeam and CACHE.tlist) and #CACHE.tlist or 0
-	for idx = 1, nT + nE do
-		local ce = idx <= nT and CACHE.tlist[idx] or CACHE.list[idx - nT]
+	for idx = 1, nE + nT do
+		local ce = idx <= nE and CACHE.list[idx] or CACHE.tlist[idx - nE]
 		local p, hum, hrp = ce.p, ce.hum, ce.hrp
 		local isTeam = ce.team == true
 		if ce.dist <= S.EspMaxDist then
@@ -1593,7 +1614,7 @@ local function espStep()
 			local pct0 = math.clamp(effHp0 / effMax0, 0, 1)
 			local col0 = espColFor(isTeam, visible0, pct0)
 			local visSig0 = (S.EspHp and 1 or 0) + (S.EspName and 2 or 0) + ((S.EspDist or S.EspWeapon or S.EspAgent) and 8 or 0) + S.EspTextSize * 32 + (S.EspBox and 256 or 0) + (S.EspHpColor and 512 or 0)
-			local memoHit = e._svOk and not e._hidden and e._mHp == hpPos and e._mHead == headPos and e._mCam == cam.CFrame and e._gpct == pct0 and e._gvis == visSig0 and e._gcol == col0
+			local memoHit = e._svOk and not e._hidden and e._mHp == hpPos and e._mHead == headPos and e._mCam == cam.CFrame and e._mVpX == cam.ViewportSize.X and e._mVpY == cam.ViewportSize.Y and e._gpct == pct0 and e._gvis == visSig0 and e._gcol == col0
 			local top, bot, onTop, onBot = nil, nil, false, false
 			if memoHit then
 				top, bot, onTop, onBot = e._svTop, e._svBot, true, true
@@ -1613,6 +1634,7 @@ local function espStep()
 				if onTop and onBot and bot.Y > top.Y then
 					e._svTop, e._svBot = top, bot
 					e._mHp, e._mHead, e._mCam = hpPos, headPos, cam.CFrame
+					e._mVpX, e._mVpY = cam.ViewportSize.X, cam.ViewportSize.Y
 					e._svOk = true
 				else
 					e._svOk = false
@@ -2345,7 +2367,7 @@ local DEFS = {
 	{ flag = "fc_aim_fov", key = "AimFov", kind = "slider", tab = "戦闘", section = "エイムボット", label = "エイム範囲", def = 170, min = 40, max = 500, suffix = " px", desc = "画面の真ん中からこの範囲にいる敵だけを狙う" },
 	{ flag = "fc_aim_part", key = "AimPart", kind = "dropdown", tab = "戦闘", section = "エイムボット", label = "狙う部位", def = "胸", options = { "頭", "胸", "中心" } },
 	{ flag = "fc_aim_priority", key = "AimPriority", kind = "dropdown", tab = "戦闘", section = "エイムボット", label = "狙う優先", def = "照準に近い", options = { "照準に近い", "距離が近い", "体力が低い" }, desc = "複数の敵がいる時にどれを先に狙うか" },
-	{ flag = "fc_aim_pred", key = "AimPred", kind = "slider", tab = "戦闘", section = "エイムボット", label = "移動予測", def = 10, min = 0, max = 20, desc = "走ってる敵の少し先を狙う強さ" },
+	{ flag = "fc_aim_pred", key = "AimPred", kind = "slider", tab = "戦闘", section = "エイムボット", label = "移動予測", def = 10, min = 0, max = 20, desc = "10が標準（敵の表示遅れ+通信遅れ分だけ先を狙う）。走ってる敵に当たらない時は上げる、外す時は下げる" },
 	{ flag = "fc_trigger", key = "Trigger", kind = "toggle", tab = "戦闘", section = "トリガーボット", label = "トリガーボット", def = false, desc = "照準が合った瞬間に自動で撃つ。ゲームのオートファイアが入ってる時はそっちが撃つ" },
 	{ flag = "fc_trig_fov", key = "TrigFov", kind = "slider", tab = "戦闘", section = "トリガーボット", label = "トリガー範囲", def = 60, min = 10, max = 300, suffix = " px", desc = "照準の真ん中からこの範囲に敵が入ったら撃つ" },
 	{ flag = "fc_trig_delay", key = "TriggerDelay", kind = "slider", tab = "戦闘", section = "トリガーボット", label = "トリガーの遅れ", def = 30, min = 0, max = 300, suffix = " ms", desc = "照準が合ってから撃つまでの待ち時間" },
@@ -2780,7 +2802,9 @@ PHASES.overlay = function(dt)
 	end
 	UI.ensureCross()
 	local shape = S.CrossShape
-	for i, l in ipairs(UI.crossLines) do
+	for i = 1, 4 do
+		local l = UI.crossLines[i]
+		if l then
 		local show = S.Cross and shape == "十字"
 		l.Visible = show
 		if show then
@@ -2794,6 +2818,7 @@ PHASES.overlay = function(dt)
 			elseif i == 2 then l.From = Vector2.new(cx + g, cy) l.To = Vector2.new(cx + g + len, cy)
 			elseif i == 3 then l.From = Vector2.new(cx, cy - g - len) l.To = Vector2.new(cx, cy - g)
 			else l.From = Vector2.new(cx, cy + g) l.To = Vector2.new(cx, cy + g + len) end
+		end
 		end
 	end
 	local crossDot = UI.getDot()
