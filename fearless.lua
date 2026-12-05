@@ -77,7 +77,7 @@ local Sys = {
 	opt = { level = 0, applied = { false, false, false, false },
 		orig = setmetatable({}, { __mode = "k" }), claim = setmetatable({}, { __mode = "k" }),
 		mem = { setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" }) },
-		terrOrig = nil, qualOrig = nil, qualStuck = false, connWs = nil, connLight = nil, pend = {}, pendHead = 1, pendSet = {}, cov = { enq = 0, done = 0, seen = { 0, 0, 0, 0 }, wrote = { 0, 0, 0, 0 } }, fpsOrig = nil, restoreSkipped = 0, mismatch = nil, terrainDeco = false },
+		terrOrig = nil, qualOrig = nil, qualStuck = false, connWs = nil, connLight = nil, pend = {}, pendHead = 1, pendSet = {}, cov = { enq = 0, done = 0, seen = { 0, 0, 0, 0 }, wrote = { 0, 0, 0, 0 } }, bulk = false, restoreSkipped = 0, mismatch = nil, terrainDeco = false },
 	mov = { flyAtt = nil, flyLv = nil, flyAo = nil, flyHrp = nil, up = false, down = false, noclipOrig = {}, noclipOn = false, aimHeld = false, holdGui = nil, flyGui = nil, lastAfk = 0, afkCount = 0 },
 	ui = { fbGui = nil, elemByFlag = {}, built = false, osageOk = false, ov = nil },
 }
@@ -1847,18 +1847,24 @@ do
 	local function optClaimWrite(cat, obj, prop, val)
 		local o = OPT.orig[obj]
 		if not o then o = {} OPT.orig[obj] = o end
-		if o[prop] == nil then
+		local fresh = o[prop] == nil
+		local cur = nil
+		if fresh then
 			local ok, v = pcall(function() return obj[prop] end)
-			if ok then o[prop] = v end
+			if ok then o[prop] = v cur = v end
 		end
 		local m = OPT.mem[cat][obj]
 		if not m then m = {} OPT.mem[cat][obj] = m end
+		local c = OPT.claim[obj]
+		if not c then c = {} OPT.claim[obj] = c end
+		local held = c[prop] or 0
 		if not m[prop] then
 			m[prop] = true
-			local c = OPT.claim[obj]
-			if not c then c = {} OPT.claim[obj] = c end
-			c[prop] = (c[prop] or 0) + 1
+			held += 1
+			c[prop] = held
 		end
+		if held > 1 then return true end
+		if fresh and cur ~= nil and cur == val then return true end
 		pcall(function() obj[prop] = val end)
 		return true
 	end
@@ -1898,38 +1904,47 @@ do
 		for _, obj in ipairs(keys) do mism += optReleaseCat(cat, obj) end
 		return mism
 	end
-	local function optClassify(inst)
+	local camRef = nil
+	local function optCamera()
+		local c = camRef
+		if c and c.Parent == Workspace then return c end
+		local nc = Workspace.CurrentCamera
+		camRef = nc
+		return nc
+	end
+	local function optClassifyInner(inst)
 		local sf = Los.smokeFolder()
 		local hg = heldGunsFolder()
 		local mf = mapFolder()
 		local pf = EspSys.folderCached("Pickups", "pickF")
 		local of = EspSys.folderCached("Objective", "objF")
-		local cam = Workspace.CurrentCamera
+		local cam = optCamera()
 		local excl, inMap = false, false
 		local cur = inst
 		for _ = 1, 64 do
 			if not cur then break end
 			if cur == sf or cur == hg or (pf and cur == pf) or (of and cur == of) or (cam and cur == cam) then excl = true end
 			if mf and cur == mf then inMap = true end
+			if excl and inMap then break end
+			if cur == Workspace then break end
 			if not excl then
-				local okN, nm = pcall(function() return cur.Name end)
-				if okN and type(nm) == "string" then
+				local nm = cur.Name
+				if type(nm) == "string" then
 					local low = string.lower(nm)
 					if string.find(low, "smoke", 1, true) or low == "heldguns" then excl = true end
 				end
 			end
-			if not excl then
-				local okM, isModel = pcall(function() return cur:IsA("Model") end)
-				if okM and isModel then
-					local okH, hum = pcall(function() return cur:FindFirstChildOfClass("Humanoid") end)
-					if okH and hum then excl = true end
-				end
+			if not excl and cur:IsA("Model") then
+				if cur:FindFirstChildOfClass("Humanoid") then excl = true end
 			end
-			local okP, par = pcall(function() return cur.Parent end)
-			if not okP then break end
-			cur = par
+			cur = cur.Parent
 		end
 		return excl, inMap
+	end
+	local function optClassify(inst)
+		local ok, excl, inMap = pcall(optClassifyInner, inst)
+		if ok then return excl, inMap end
+		return true, false
 	end
 	local function optApplyCoreInst(inst, excl)
 		if excl then return false end
@@ -2043,6 +2058,7 @@ do
 	end
 	local function optEnqueueScan(list)
 		if not list then return end
+		OPT.bulk = true
 		local cam = Workspace.CurrentCamera
 		local cp = nil
 		if cam then
@@ -2117,25 +2133,19 @@ do
 		local okR2, back = pcall(function() return rend.QualityLevel end)
 		OPT.qualStuck = (okR2 and back == target) or false
 	end
-	local function optApplyFpsCap()
-		if OPT.fpsOrig == nil and type(getfpscap) == "function" then
-			local ok, v = pcall(getfpscap)
-			if ok and type(v) == "number" and v >= 0 and v == v then OPT.fpsOrig = v end
-		end
-		if type(setfpscap) == "function" then pcall(function() setfpscap(60) end) end
-	end
-	local function optRestoreFpsCap()
-		if OPT.fpsOrig ~= nil then
-			local prevCap = OPT.fpsOrig
-			OPT.fpsOrig = nil
-			if type(setfpscap) == "function" then pcall(function() setfpscap(prevCap) end) end
-		end
+	local OPT_HOT_CLASS = { ParticleEmitter = true, Trail = true, Beam = true, Atmosphere = true, Decal = true, Texture = true, SurfaceAppearance = true, SpecialMesh = true, BloomEffect = true, SunRaysEffect = true, DepthOfFieldEffect = true, BlurEffect = true }
+	local function optRelevant(inst)
+		local ok, r = pcall(function()
+			if inst:IsA("BasePart") then return true end
+			return OPT_HOT_CLASS[inst.ClassName] == true
+		end)
+		return ok and r == true
 	end
 	local function optEnsureConns()
 		if not OPT.connWs then
 			local ok, c = pcall(function()
 				return Workspace.DescendantAdded:Connect(function(inst)
-					if OPT.level > 0 then optEnqueue(inst) end
+					if OPT.level > 0 and optRelevant(inst) then optEnqueue(inst) end
 				end)
 			end)
 			if ok then OPT.connWs = c end
@@ -2143,7 +2153,7 @@ do
 		if not OPT.connLight then
 			local ok, c = pcall(function()
 				return Lighting.DescendantAdded:Connect(function(inst)
-					if OPT.level > 0 then optEnqueue(inst) end
+					if OPT.level > 0 and optRelevant(inst) then optEnqueue(inst) end
 				end)
 			end)
 			if ok then OPT.connLight = c end
@@ -2160,6 +2170,7 @@ do
 			OPT.pend = {}
 			OPT.pendHead = 1
 			OPT.pendSet = {}
+			OPT.bulk = false
 		end
 		if want1 and not OPT.applied[1] then
 			OPT.applied[1] = true
@@ -2176,7 +2187,6 @@ do
 			OPT.applied[3] = true
 			optScanWorkspace()
 			optApplyQuality()
-			optApplyFpsCap()
 		end
 		if want4 and not OPT.applied[4] then
 			OPT.applied[4] = true
@@ -2196,7 +2206,6 @@ do
 				OPT.qualOrig = nil
 				OPT.qualStuck = false
 			end
-			optRestoreFpsCap()
 		end
 		if not want2 and OPT.applied[2] then
 			OPT.applied[2] = false
@@ -2231,11 +2240,13 @@ do
 				OPT.pend = {}
 				OPT.pendHead = 1
 				OPT.pendSet = {}
+				OPT.bulk = false
 			end
 			return
 		end
 		local t0 = os.clock()
 		local n = 0
+		local floorN = OPT.bulk and OPT_MIN_PER_FRAME or 4
 		while OPT.pendHead <= #OPT.pend do
 			local inst = OPT.pend[OPT.pendHead]
 			OPT.pend[OPT.pendHead] = nil
@@ -2247,12 +2258,13 @@ do
 			end
 			n += 1
 			if n >= OPT_MAX_PER_FRAME then break end
-			if n >= OPT_MIN_PER_FRAME and n % 8 == 0 and os.clock() - t0 >= OPT_BUDGET_S then break end
+			if n >= floorN and n % 4 == 0 and os.clock() - t0 >= OPT_BUDGET_S then break end
 		end
 		if OPT.pendHead > #OPT.pend then
 			OPT.pend = {}
 			OPT.pendHead = 1
 			OPT.pendSet = {}
+			OPT.bulk = false
 		elseif OPT.pendHead > 512 then
 			local last = #OPT.pend
 			table.move(OPT.pend, OPT.pendHead, last, 1)
