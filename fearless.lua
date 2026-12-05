@@ -995,6 +995,7 @@ do
 		end
 	end
 	local function connectHitConfirm()
+		if not S.Running then return false end
 		if NET.conn then
 			if NET.remote and NET.remote.Parent ~= nil and NET.hitFor == NET.remote then return true end
 			pcall(function() NET.conn:Disconnect() end)
