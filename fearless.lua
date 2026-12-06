@@ -72,12 +72,12 @@ local Sys = {
 	cache = { list = {}, alist = {}, tlist = {}, at = 0, fullAt = 0, dirty = true, hooked = {}, tcDistinct = nil },
 	aim = { lockSince = 0, lockSeen = 0, velTrack = {}, partOrder = { "頭", "胸", "中心" }, lastTrigger = 0, lastTrigFire = 0, lastKnife = 0, pickP = nil, pickPart = nil },
 	net = { remote = nil, conn = nil, hitFor = nil, lastHit = {} },
-	esp = { pool = {}, draw = 0, frame = 0, stepN = 0, itemOff = {}, visCursor = 0, visMap = {}, warnText = nil, ren = {}, off = {}, renN = 0, offN = 0, teamCol = Color3.fromRGB(100, 190, 255), scanAt = 0, pickItems = {}, objItems = {}, pickDraws = {}, pickF = nil, objF = nil },
+	esp = { pool = {}, draw = 0, frame = 0, stepN = 0, itemOff = {}, visCursor = 0, visMap = {}, warnText = nil, warnShown = false, warnInit = false, warnVpX = nil, ren = {}, off = {}, renN = 0, offN = 0, teamCol = Color3.fromRGB(100, 190, 255), scanAt = 0, pickItems = {}, objItems = {}, pickDraws = {}, pickVis = {}, pickF = nil, objF = nil },
 	lm = { orig = nil },
 	opt = { level = 0, applied = { false, false, false, false },
 		orig = setmetatable({}, { __mode = "k" }), claim = setmetatable({}, { __mode = "k" }),
 		mem = { setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" }) },
-		terrOrig = nil, qualOrig = nil, qualStuck = false, connWs = nil, connLight = nil, pend = {}, pendHead = 1, pendSet = {}, cov = { enq = 0, done = 0, seen = { 0, 0, 0, 0 }, wrote = { 0, 0, 0, 0 } }, bulk = false, restoreSkipped = 0, mismatch = nil, terrainDeco = false },
+		terrOrig = nil, qualOrig = nil, qualStuck = false, connWs = nil, connLight = nil, trigWs = nil, trigLight = nil, trigMap = nil, mapRef = nil, pend = {}, pendHead = 1, pendSet = {}, cov = { enq = 0, done = 0, cbA = 0, cbC = 0, cbM = 0, seen = { 0, 0, 0, 0 }, wrote = { 0, 0, 0, 0 } }, bulk = false, restoreSkipped = 0, mismatch = nil, terrainDeco = false },
 	mov = { flyAtt = nil, flyLv = nil, flyAo = nil, flyHrp = nil, up = false, down = false, noclipOrig = {}, noclipOn = false, aimHeld = false, holdGui = nil, flyGui = nil, lastAfk = 0, afkCount = 0 },
 	ui = { fbGui = nil, elemByFlag = {}, built = false, osageOk = false, ov = nil },
 }
@@ -337,6 +337,9 @@ end
 local Los = {}
 do
 	local st = Sys.los
+	st.rays = 0
+	st.cache = {}
+	local RAY_CAP = 40
 	local rayParams = RaycastParams.new()
 	rayParams.FilterType = Enum.RaycastFilterType.Exclude
 	local function smokeFolder()
@@ -361,14 +364,7 @@ do
 		if okN and type(nm) == "string" and string.find(string.lower(nm), "smoke", 1, true) then return true end
 		return false
 	end
-	local function losClear(fromPos, targetChar, targetPart, aimPrio)
-		if aimPrio then
-			st.aim += 1
-			if st.aim > 10 then return false end
-		else
-			st.norm += 1
-			if st.norm > 8 then return false end
-		end
+	local function losCompute(fromPos, targetChar, targetPart)
 		local cam = Workspace.CurrentCamera
 		local origin = fromPos
 		if not origin then
@@ -389,6 +385,8 @@ do
 		local cur = origin
 		local remain = dist - 1
 		for skip = 0, 3 do
+			if st.rays >= RAY_CAP then return false end
+			st.rays += 1
 			local ok, hit = pcall(function()
 				return Workspace:Raycast(cur, unit * remain, rayParams)
 			end)
@@ -404,6 +402,34 @@ do
 			end
 		end
 		return false
+	end
+	local function losClear(fromPos, targetChar, targetPart, aimPrio)
+		if aimPrio then
+			st.aim += 1
+			if st.aim > 10 then return false end
+		else
+			st.norm += 1
+			if st.norm > 8 then return false end
+		end
+		if targetPart then
+			local origin = fromPos
+			if not origin then
+				local cam = Workspace.CurrentCamera
+				if cam then origin = cam.CFrame.Position end
+			end
+			if origin then
+				local ce = st.cache[targetPart]
+				if ce and ce.o == origin then return ce.r end
+				local res = losCompute(fromPos, targetChar, targetPart)
+				if ce then
+					ce.o = origin ce.r = res
+				else
+					st.cache[targetPart] = { o = origin, r = res }
+				end
+				return res
+			end
+		end
+		return losCompute(fromPos, targetChar, targetPart)
 	end
 	local function visiblePart(char, hum)
 		local chosen = S.AimPart
@@ -424,11 +450,18 @@ do
 	Los.clear = losClear
 	Los.smokeFolder = smokeFolder
 	Los.visiblePart = visiblePart
-	Los.resetBudgets = function() st.aim = 0 st.norm = 0 end
+	Los.clearCache = function()
+		for k in pairs(st.cache) do st.cache[k] = nil end
+	end
+	Los.resetBudgets = function()
+		st.aim = 0 st.norm = 0 st.rays = 0
+		Los.clearCache()
+	end
 	S._losClear = losClear
 	S._smokeFolder = smokeFolder
 	S._visiblePart = visiblePart
 	S._losAUsed = function() return st.aim end
+	S._losRays = function() return st.rays end
 	S._losReset = Los.resetBudgets
 end
 
@@ -529,22 +562,26 @@ do
 		local now = os.clock()
 		local st = AIM.velTrack[p]
 		if not st then
-			st = { v = Vector3.new(0, 0, 0), seeded = false, cad = 0, lt = now, lx = pos.X, ly = pos.Y, lz = pos.Z, cx = pos.X, cy = pos.Y, cz = pos.Z, ct = now, px = nil, py = nil, pz = nil, pt = nil }
+			st = { vx = 0, vy = 0, vz = 0, seeded = false, cad = 0, lt = now, lx = pos.X, ly = pos.Y, lz = pos.Z, cx = pos.X, cy = pos.Y, cz = pos.Z, ct = now, px = nil, py = nil, pz = nil, pt = nil }
 			AIM.velTrack[p] = st
-			return st.v
+			return nil
+		end
+		if st.v and st.vx == nil then
+			st.vx, st.vy, st.vz = st.v.X, st.v.Y, st.v.Z
+			st.v = nil
 		end
 		local dx, dy, dz = pos.X - st.lx, pos.Y - st.ly, pos.Z - st.lz
 		local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
 		st.lx, st.ly, st.lz = pos.X, pos.Y, pos.Z
 		if dist > 60 then
-			st.v = Vector3.new(0, 0, 0)
+			st.vx, st.vy, st.vz = 0, 0, 0
 			st.seeded = false
 			st.cad = 0
 			st.lt = now
 			st.ox, st.oy, st.oz, st.otm = nil, nil, nil, nil
 			st.cx, st.cy, st.cz, st.ct = pos.X, pos.Y, pos.Z, now
 			st.px, st.py, st.pz, st.pt = nil, nil, nil, nil
-			return st.v
+			return nil
 		end
 		local cdx, cdy, cdz = pos.X - st.cx, pos.Y - st.cy, pos.Z - st.cz
 		local cdist = math.sqrt(cdx * cdx + cdy * cdy + cdz * cdz)
@@ -562,14 +599,13 @@ do
 				local rm = math.sqrt(rx * rx + ry * ry + rz * rz)
 				if rm > 90 then local sc = 90 / rm rx, ry, rz = rx * sc, ry * sc, rz * sc end
 				if not st.seeded then
-					st.v = Vector3.new(rx, ry, rz)
+					st.vx, st.vy, st.vz = rx, ry, rz
 					st.seeded = true
 				else
-					local cv = st.v
-					local nx, ny, nz = cv.X + (rx - cv.X) * 0.3, cv.Y + (ry - cv.Y) * 0.3, cv.Z + (rz - cv.Z) * 0.3
+					local nx, ny, nz = st.vx + (rx - st.vx) * 0.3, st.vy + (ry - st.vy) * 0.3, st.vz + (rz - st.vz) * 0.3
 					local nm = math.sqrt(nx * nx + ny * ny + nz * nz)
 					if nm > 90 then local sc = 90 / nm nx, ny, nz = nx * sc, ny * sc, nz * sc end
-					st.v = Vector3.new(nx, ny, nz)
+					st.vx, st.vy, st.vz = nx, ny, nz
 				end
 			end
 		else
@@ -578,11 +614,14 @@ do
 			local hold = math.max(0.08, math.min(cad * 1.5, 0.375))
 			if idleFor > hold then
 				local dtc = now - (st.lt or now)
-				if dtc > 0 then st.v = st.v * math.exp(-dtc / 0.12) end
+				if dtc > 0 then
+					local f = math.exp(-dtc / 0.12)
+					st.vx *= f st.vy *= f st.vz *= f
+				end
 			end
 		end
 		st.lt = now
-		return st.v
+		return nil
 	end
 	local function entryInvalid(e, srvNow)
 		local hum, char = e.hum, e.char
@@ -594,6 +633,12 @@ do
 		if e.foe and S.TeamCheck and not Lib.isEnemy(e.p) then return true end
 		if not e.foe and S.TeamCheck then return true end
 		return false
+	end
+	local function distOf(a, b)
+		if not a or not b then return 0 end
+		local ap, bp = a.Position, b.Position
+		local dx, dy, dz = ap.X - bp.X, ap.Y - bp.Y, ap.Z - bp.Z
+		return math.sqrt(dx * dx + dy * dy + dz * dz)
 	end
 	local function refreshCache(force)
 		local now = os.clock()
@@ -611,7 +656,7 @@ do
 						table.remove(lst, i)
 						pruned = true
 					else
-						e.dist = myHrp and (e.hrp.Position - myHrp.Position).Magnitude or 0
+						e.dist = distOf(e.hrp, myHrp)
 					end
 				end
 			end
@@ -627,7 +672,7 @@ do
 					if not e.hum or e.hum.Health <= 0 or e.p.Character ~= e.char then
 						table.remove(CACHE.tlist, i)
 					else
-						e.dist = myHrp and (e.hrp.Position - myHrp.Position).Magnitude or 0
+						e.dist = distOf(e.hrp, myHrp)
 					end
 				end
 			end
@@ -639,6 +684,10 @@ do
 		for i = #list, 1, -1 do list[i] = nil end
 		for i = #alist, 1, -1 do alist[i] = nil end
 		local present = {}
+		local byP = CACHE.byP
+		if not byP then byP = {} CACHE.byP = byP end
+		local byT = CACHE.byT
+		if not byT then byT = {} CACHE.byT = byT end
 		CACHE.tcDistinct = Lib.computeTcDistinct()
 		for _, p in ipairs(Players:GetPlayers()) do
 			hookPlayer(p)
@@ -652,20 +701,34 @@ do
 				if targetOk then
 					present[p] = true
 					sampleVel(p, hrp)
-					local e = {
-						p = p, hum = hum, hrp = hrp, char = char, foe = foe,
-						head = Lib.headOf(char),
-						chest = Lib.partFor(char, hum, "胸"),
-						root = hrp,
-						dist = myHrp and (hrp.Position - myHrp.Position).Magnitude or 0,
-					}
+					local e = byP[p]
+					if e and e.char == char then
+						e.hum, e.hrp, e.foe = hum, hrp, foe
+						e.head = Lib.headOf(char)
+						e.chest = Lib.partFor(char, hum, "胸")
+						e.root = hrp
+						e.dist = distOf(hrp, myHrp)
+					else
+						e = {
+							p = p, hum = hum, hrp = hrp, char = char, foe = foe,
+							head = Lib.headOf(char),
+							chest = Lib.partFor(char, hum, "胸"),
+							root = hrp,
+							dist = distOf(hrp, myHrp),
+						}
+						byP[p] = e
+					end
 					alist[#alist + 1] = e
 					if espOk then list[#list + 1] = e end
 				end
 			end
 		end
+		for p in pairs(byP) do
+			if not present[p] then byP[p] = nil end
+		end
 		local tlist = CACHE.tlist
 		for i = #tlist, 1, -1 do tlist[i] = nil end
+		local tPresent = {}
 		if S.EspTeam then
 			for _, p in ipairs(Players:GetPlayers()) do
 				if p ~= LP and not Lib.isEnemy(p) then
@@ -674,15 +737,28 @@ do
 					if hum and hum.Health > 0 and p:GetAttribute("Alive") ~= false then
 						local hrp = Lib.rootOf(char, hum)
 						if hrp then
-							tlist[#tlist + 1] = {
-								p = p, hum = hum, hrp = hrp, char = char, team = true,
-								head = Lib.headOf(char),
-								dist = myHrp and (hrp.Position - myHrp.Position).Magnitude or 0,
-							}
+							tPresent[p] = true
+							local e = byT[p]
+							if e and e.char == char then
+								e.hum, e.hrp = hum, hrp
+								e.head = Lib.headOf(char)
+								e.dist = distOf(hrp, myHrp)
+							else
+								e = {
+									p = p, hum = hum, hrp = hrp, char = char, team = true,
+									head = Lib.headOf(char),
+									dist = distOf(hrp, myHrp),
+								}
+								byT[p] = e
+							end
+							tlist[#tlist + 1] = e
 						end
 					end
 				end
 			end
+		end
+		for p in pairs(byT) do
+			if not tPresent[p] then byT[p] = nil end
 		end
 		for p in pairs(AIM.velTrack) do
 			if not present[p] then AIM.velTrack[p] = nil end
@@ -698,7 +774,12 @@ do
 	S._markDirty = function() CACHE.dirty = true end
 	S._sampleVel = sampleVel
 	S._velTrack = AIM.velTrack
-	S._velOf = function(p) local st = AIM.velTrack[p] return st and st.v or nil end
+	S._velOf = function(p)
+		local st = AIM.velTrack[p]
+		if not st then return nil end
+		if st.v then return st.v end
+		return Vector3.new(st.vx, st.vy, st.vz)
+	end
 	S._cadenceOf = function(p) local st = AIM.velTrack[p] return st and st.cad or nil end
 end
 
@@ -715,29 +796,45 @@ do
 	local PRED_OFF_CAP = 2.5
 	local PRED_SMOOTH_TAU = 0.04
 	local function predictedPos(part, plr)
+		local fm = AIM.framePred
+		if fm then
+			local mv = fm[part]
+			if mv then return mv end
+		end
 		local pos = part.Position
 		local st = plr and AIM.velTrack[plr]
-		if st and st.v.Magnitude >= 0.1 then
-			local off = st.v * leadFor(S.AimPred)
-			local om = off.Magnitude
-			if om > PRED_OFF_CAP then off = off * (PRED_OFF_CAP / om) end
-			local now = os.clock()
-			if st.ox then
-				local dt = now - (st.otm or now)
-				if dt > 0 then
-					local a = 1 - math.exp(-dt / PRED_SMOOTH_TAU)
-					st.ox = st.ox + (off.X - st.ox) * a
-					st.oy = st.oy + (off.Y - st.oy) * a
-					st.oz = st.oz + (off.Z - st.oz) * a
+		local res = pos
+		if st then
+			local vx, vy, vz = st.vx, st.vy, st.vz
+			if st.v then vx, vy, vz = st.v.X, st.v.Y, st.v.Z end
+			if vx and vx * vx + vy * vy + vz * vz >= 0.01 then
+				local lead = leadFor(S.AimPred)
+				local ox, oy, oz = vx * lead, vy * lead, vz * lead
+				local om = math.sqrt(ox * ox + oy * oy + oz * oz)
+				if om > PRED_OFF_CAP then
+					local sc = PRED_OFF_CAP / om
+					ox, oy, oz = ox * sc, oy * sc, oz * sc
 				end
+				local now = os.clock()
+				if st.ox then
+					local dt = now - (st.otm or now)
+					if dt > 0 then
+						local a = 1 - math.exp(-dt / PRED_SMOOTH_TAU)
+						st.ox = st.ox + (ox - st.ox) * a
+						st.oy = st.oy + (oy - st.oy) * a
+						st.oz = st.oz + (oz - st.oz) * a
+					end
+				else
+					st.ox, st.oy, st.oz = ox, oy, oz
+				end
+				st.otm = now
+				res = Vector3.new(pos.X + st.ox, pos.Y + st.oy, pos.Z + st.oz)
 			else
-				st.ox, st.oy, st.oz = off.X, off.Y, off.Z
+				st.ox, st.oy, st.oz, st.otm = nil, nil, nil, nil
 			end
-			st.otm = now
-			return Vector3.new(pos.X + st.ox, pos.Y + st.oy, pos.Z + st.oz)
 		end
-		if st then st.ox, st.oy, st.oz, st.otm = nil, nil, nil, nil end
-		return pos
+		if fm then fm[part] = res end
+		return res
 	end
 	local function pickScore(e, d2)
 		if S.AimPriority == "距離が近い" then
@@ -808,6 +905,7 @@ do
 		local cam = Workspace.CurrentCamera
 		if not cam then return nil, nil, nil end
 		CacheSys.refresh(false)
+		Los.clearCache()
 		local center = Lib.screenCenter(cam)
 		local predMemo = {}
 		if S.Locked then
@@ -922,10 +1020,12 @@ do
 			if math.sqrt(dx * dx + dy * dy) <= S.TrigFov then fire = true end
 		end
 		if not fire then
-			local st = AIM.velTrack[p]
-			if st and st.v.Magnitude >= 0.1 then
+			local vv = S._velOf(p)
+			if vv and vv.Magnitude >= 0.1 then
 				local sp0, on0 = cam:WorldToViewportPoint(part.Position)
-				local sp1, on1 = cam:WorldToViewportPoint(part.Position + st.v * (S.TriggerDelay / 1000))
+				local pp = part.Position
+				local dts = S.TriggerDelay / 1000
+				local sp1, on1 = cam:WorldToViewportPoint(Vector3.new(pp.X + vv.X * dts, pp.Y + vv.Y * dts, pp.Z + vv.Z * dts))
 				if on0 and on1 and trigCross(sp0, sp1, center, S.TrigFov) then fire = true end
 			end
 		end
@@ -1083,6 +1183,8 @@ local EspSys = {}
 do
 	local ESP_CAP = 420
 	local ESP_ITEM_CAP = ESP_CAP - 20
+	local function q5(v) return math.floor(v * 2 + 0.5) * 0.5 end
+	local function q1(v) return math.floor(v + 0.5) end
 	local segBuf = {}
 	for i = 1, 8 do segBuf[i] = { 0, 0, 0, 0 } end
 	local function cornerSegsInto(buf, x, y, w, h)
@@ -1147,6 +1249,8 @@ do
 		e.skel = nil
 		e._skCol = nil
 		e._skelDrawn = false
+		e._skG = {}
+		e._skV = {}
 		local made = {}
 		for i = 1, #SKEL_PAIRS do
 			local d = newDraw("Line")
@@ -1201,6 +1305,7 @@ do
 			e.lines = {}
 			e.boxOn = false
 			e._gx = nil
+			e._boxVis = false
 			e._boxInit = false
 		elseif not e.boxOn and S.EspBox then
 			if ESP.draw + 16 <= ESP_CAP then
@@ -1208,14 +1313,43 @@ do
 				for i = 1, 8 do e.lines[i] = newDraw("Line") end
 				e.boxOn = true
 				e._gx = nil
+				e._boxVis = false
 				e._boxInit = false
 			end
 		end
 	end
+	local function espHideRen(e)
+		if not e or e._renHidden then return end
+		e._renHidden = true
+		e._gx = nil
+		e._boxVis = false
+		e._trVis = false
+		e._hdVis = false
+		e._dirVis = false
+		if e._skV then for j in pairs(e._skV) do e._skV[j] = false end end
+		for _, l in ipairs(e.outlines) do if l then l.Visible = false end end
+		for _, l in ipairs(e.lines) do if l then l.Visible = false end end
+		if e.hpBg then e.hpBg.Visible = false end
+		if e.hpFg then e.hpFg.Visible = false end
+		if e.name then e.name.Visible = false end
+		if e.info then e.info.Visible = false end
+		if e.headDot then e.headDot.Visible = false end
+		if e.tracer then e.tracer.Visible = false end
+		if e.dirLine then e.dirLine.Visible = false end
+		if e.skel then for _, l in ipairs(e.skel) do if l then l.Visible = false end end end
+	end
 	local function espHide(e)
 		if not e or e._hidden then return end
 		e._hidden = true
+		e._renHidden = true
 		e._gx = nil
+		e._boxVis = false
+		e._trVis = false
+		e._hdVis = false
+		e._dirVis = false
+		e._arVis = false
+		e._adtVis = false
+		if e._skV then for j in pairs(e._skV) do e._skV[j] = false end end
 		for _, l in ipairs(e.outlines) do if l then l.Visible = false end end
 		for _, l in ipairs(e.lines) do if l then l.Visible = false end end
 		if e.hpBg then e.hpBg.Visible = false end
@@ -1313,7 +1447,7 @@ do
 				local dist = (it.pos - camPosP).Magnitude
 				local sp, on = cam:WorldToViewportPoint(it.pos)
 				if on and dist <= S.EspMaxDist then
-					d.Visible = true
+					if not ESP.pickVis[n] then ESP.pickVis[n] = true d.Visible = true end
 					local pm = pickMemo[n]
 					if not pm then pm = {} pickMemo[n] = pm end
 					local txt = it.name .. " " .. tostring(math.floor(dist)) .. "m"
@@ -1330,24 +1464,28 @@ do
 						d.Position = Vector2.new(sp.X, sp.Y)
 					end
 				else
-					d.Visible = false
+					if ESP.pickVis[n] then ESP.pickVis[n] = false d.Visible = false end
 				end
 			end
 		end
 		if S.EspPickups then renderList(ESP.pickItems) end
 		if S.EspObjective then renderList(ESP.objItems) end
 		for i = n + 1, #ESP.pickDraws do
-			if ESP.pickDraws[i] then ESP.pickDraws[i].Visible = false end
+			if ESP.pickDraws[i] and ESP.pickVis[i] then ESP.pickVis[i] = false ESP.pickDraws[i].Visible = false end
 		end
 	end
 	local ITEMS = {
-		{ id = "headdot", key = "EspHeadDot", list = "ren", ensure = ensureDot, draw = function(cam, rr)
+		{ id = "headdot", key = "EspHeadDot", list = "ren", rate = 2, ensure = ensureDot, draw = function(cam, rr)
 			local e = rr.e
 			if not e.headDot then return end
 			local hs, hon = cam:WorldToViewportPoint(rr.headPos)
 			if hon then
-				e.headDot.Visible = true
-				e.headDot.Position = Vector2.new(hs.X, hs.Y)
+				if not e._hdVis then e._hdVis = true e.headDot.Visible = true end
+				local qx, qy = q5(hs.X), q5(hs.Y)
+				if e._hdX ~= qx or e._hdY ~= qy then
+					e._hdX, e._hdY = qx, qy
+					e.headDot.Position = Vector2.new(qx, qy)
+				end
 				if not e._hdInit then
 					e._hdInit = true
 					e.headDot.Radius = 3
@@ -1356,23 +1494,31 @@ do
 				end
 				if e._hdCol ~= rr.col then e._hdCol = rr.col e.headDot.Color = rr.col end
 			else
-				e.headDot.Visible = false
+				if e._hdVis then e._hdVis = false e.headDot.Visible = false end
 			end
 		end },
-		{ id = "tracer", key = "EspTracer", list = "ren", ensure = ensureTracer, draw = function(cam, rr)
+		{ id = "tracer", key = "EspTracer", list = "ren", rate = 2, ensure = ensureTracer, draw = function(cam, rr)
 			local e = rr.e
 			if not e.tracer then return end
-			e.tracer.Visible = true
+			if not e._trVis then e._trVis = true e.tracer.Visible = true end
 			if not e._trInit then
 				e._trInit = true
 				e.tracer.Thickness = 1
 				e.tracer.Transparency = 1
 			end
 			if e._trCol ~= rr.col then e._trCol = rr.col e.tracer.Color = rr.col end
-			e.tracer.From = tracerFrom(cam)
-			e.tracer.To = Vector2.new(rr.bot.X, rr.bot.Y)
+			local from = tracerFrom(cam)
+			if e._trFx ~= from.X or e._trFy ~= from.Y then
+				e._trFx, e._trFy = from.X, from.Y
+				e.tracer.From = from
+			end
+			local tx, ty = q5(rr.bot.X), q5(rr.bot.Y)
+			if e._trTx ~= tx or e._trTy ~= ty then
+				e._trTx, e._trTy = tx, ty
+				e.tracer.To = Vector2.new(tx, ty)
+			end
 		end },
-		{ id = "dir", key = "EspDir", list = "ren", ensure = ensureDir, draw = function(cam, rr)
+		{ id = "dir", key = "EspDir", list = "ren", rate = 2, ensure = ensureDir, draw = function(cam, rr)
 			local e = rr.e
 			if not e.dirLine then return end
 			local drawn = false
@@ -1386,20 +1532,26 @@ do
 					local sa, oa = cam:WorldToViewportPoint(rr.rootPos)
 					local sb, ob = cam:WorldToViewportPoint(tip)
 					if oa and ob then
-						e.dirLine.Visible = true
+						if not e._dirVis then e._dirVis = true e.dirLine.Visible = true end
 						if not e._dirInit then
 							e._dirInit = true
 							e.dirLine.Thickness = 2
 							e.dirLine.Transparency = 1
 						end
 						if e._dirCol ~= rr.col then e._dirCol = rr.col e.dirLine.Color = rr.col end
-						e.dirLine.From = Vector2.new(sa.X, sa.Y)
-						e.dirLine.To = Vector2.new(sb.X, sb.Y)
+						local x1, y1, x2, y2 = q5(sa.X), q5(sa.Y), q5(sb.X), q5(sb.Y)
+						local g = e._dirG
+						if not g then g = {} e._dirG = g end
+						if g[1] ~= x1 or g[2] ~= y1 or g[3] ~= x2 or g[4] ~= y2 then
+							g[1], g[2], g[3], g[4] = x1, y1, x2, y2
+							e.dirLine.From = Vector2.new(x1, y1)
+							e.dirLine.To = Vector2.new(x2, y2)
+						end
 						drawn = true
 					end
 				end
 			end
-			if not drawn then e.dirLine.Visible = false end
+			if not drawn and e._dirVis then e._dirVis = false e.dirLine.Visible = false end
 		end },
 		{ id = "arrow", key = "EspArrow", list = "off", ensure = ensureArrow, draw = function(cam, oo)
 			local e = oo.e
@@ -1419,16 +1571,21 @@ do
 			local ty = (vp.Y / 2 - margin) / math.max(math.abs(dy), 1e-6)
 			local t = math.min(tx, ty)
 			local px, py = cx + dx * t, cy + dy * t
-			e.arrow.PointA = Vector2.new(px + dx * 14, py + dy * 14)
-			e.arrow.PointB = Vector2.new(px - dx * 10 - dy * 7, py - dy * 10 + dx * 7)
-			e.arrow.PointC = Vector2.new(px - dx * 10 + dy * 7, py - dy * 10 - dx * 7)
+			local ax, ay = q1(px + dx * 14), q1(py + dy * 14)
+			local bx, by = q1(px - dx * 10 - dy * 7), q1(py - dy * 10 + dx * 7)
+			local cx2, cy2 = q1(px - dx * 10 + dy * 7), q1(py - dy * 10 - dx * 7)
+			local g = e._arG
+			if not g then g = {} e._arG = g end
+			if g[1] ~= ax or g[2] ~= ay then g[1], g[2] = ax, ay e.arrow.PointA = Vector2.new(ax, ay) end
+			if g[3] ~= bx or g[4] ~= by then g[3], g[4] = bx, by e.arrow.PointB = Vector2.new(bx, by) end
+			if g[5] ~= cx2 or g[6] ~= cy2 then g[5], g[6] = cx2, cy2 e.arrow.PointC = Vector2.new(cx2, cy2) end
 			if not e._arInit then
 				e._arInit = true
 				e.arrow.Filled = true
 				e.arrow.Transparency = 1
 			end
 			if e._arCol ~= oo.col then e._arCol = oo.col e.arrow.Color = oo.col end
-			e.arrow.Visible = true
+			if not e._arVis then e._arVis = true e.arrow.Visible = true end
 			e._arrowX, e._arrowY = px, py
 			e._hidden = false
 		end },
@@ -1436,7 +1593,7 @@ do
 			local e = oo.e
 			if not e.arrowText then return end
 			if e.arrow and e._arrowX then
-				e.arrowText.Visible = true
+				if not e._adtVis then e._adtVis = true e.arrowText.Visible = true end
 				local txt = tostring(math.floor(oo.dist)) .. "m"
 				local sz = math.max(8, S.EspTextSize - 1)
 				if e._adTxt ~= txt or e._adSz ~= sz then
@@ -1447,12 +1604,15 @@ do
 					e.arrowText.Outline = true
 					e.arrowText.Color = COL.INFO
 				end
-				e.arrowText.Position = Vector2.new(e._arrowX, e._arrowY + 16)
+				if e._adX ~= e._arrowX or e._adY ~= e._arrowY then
+					e._adX, e._adY = e._arrowX, e._arrowY
+					e.arrowText.Position = Vector2.new(e._arrowX, e._arrowY + 16)
+				end
 			else
-				e.arrowText.Visible = false
+				if e._adtVis then e._adtVis = false e.arrowText.Visible = false end
 			end
 		end },
-		{ id = "skeleton", key = "EspSkeleton", list = "ren", ensure = ensureSkel, draw = function(cam, rr)
+		{ id = "skeleton", key = "EspSkeleton", list = "ren", rate = 2, ensure = ensureSkel, draw = function(cam, rr)
 			local e = rr.e
 			if not e.skel then return end
 			if rr.dist > 150 then
@@ -1471,6 +1631,8 @@ do
 				end
 			end
 			local parts2 = skelPartsOf(e, rr.char)
+			if not e._skG then e._skG = {} end
+			if not e._skV then e._skV = {} end
 			for j = 1, #SKEL_PAIRS do
 				local ln = e.skel[j]
 				local pr = parts2[j]
@@ -1479,14 +1641,20 @@ do
 						local sa, oa = cam:WorldToViewportPoint(pr[1].Position)
 						local sb, ob = cam:WorldToViewportPoint(pr[2].Position)
 						if oa and ob then
-							ln.Visible = true
-							ln.From = Vector2.new(sa.X, sa.Y)
-							ln.To = Vector2.new(sb.X, sb.Y)
+							if not e._skV[j] then e._skV[j] = true ln.Visible = true end
+							local x1, y1, x2, y2 = q5(sa.X), q5(sa.Y), q5(sb.X), q5(sb.Y)
+							local g = e._skG[j]
+							if not g then g = {} e._skG[j] = g end
+							if g[1] ~= x1 or g[2] ~= y1 or g[3] ~= x2 or g[4] ~= y2 then
+								g[1], g[2], g[3], g[4] = x1, y1, x2, y2
+								ln.From = Vector2.new(x1, y1)
+								ln.To = Vector2.new(x2, y2)
+							end
 						else
-							ln.Visible = false
+							if e._skV[j] then e._skV[j] = false ln.Visible = false end
 						end
 					else
-						ln.Visible = false
+						if e._skV[j] then e._skV[j] = false ln.Visible = false end
 						if pr then e._skelChar = nil end
 					end
 				end
@@ -1495,20 +1663,29 @@ do
 	}
 	local function espItemOff(item, entry)
 		local e = entry.e
-		if item.id == "headdot" and e.headDot then e.headDot.Visible = false end
-		if item.id == "tracer" and e.tracer then e.tracer.Visible = false end
-		if item.id == "dir" and e.dirLine then e.dirLine.Visible = false end
-		if item.id == "arrow" and e.arrow then e.arrow.Visible = false e._arrowX = nil end
-		if item.id == "arrowdist" and e.arrowText then e.arrowText.Visible = false end
-		if item.id == "skeleton" and e.skel then for _, ln in ipairs(e.skel) do if ln then ln.Visible = false end end end
+		if item.id == "headdot" and e.headDot then e.headDot.Visible = false e._hdVis = false end
+		if item.id == "tracer" and e.tracer then e.tracer.Visible = false e._trVis = false end
+		if item.id == "dir" and e.dirLine then e.dirLine.Visible = false e._dirVis = false end
+		if item.id == "arrow" and e.arrow then e.arrow.Visible = false e._arrowX = nil e._arVis = false end
+		if item.id == "arrowdist" and e.arrowText then e.arrowText.Visible = false e._adtVis = false end
+		if item.id == "skeleton" and e.skel then
+			for _, ln in ipairs(e.skel) do if ln then ln.Visible = false end end
+			if e._skV then for j in pairs(e._skV) do e._skV[j] = false end end
+		end
+	end
+	local function warnHide()
+		if ESP.warnText and ESP.warnShown then
+			ESP.warnShown = false
+			ESP.warnText.Visible = false
+		end
 	end
 	local function espStep()
 		ESP.frame += 1
 		if not S.Esp then
-			if ESP.warnText then ESP.warnText.Visible = false end
+			warnHide()
 			if ESP.frame % 30 == 0 then
 				for _, e in pairs(ESP.pool) do espHide(e) end
-				for _, d in ipairs(ESP.pickDraws) do if d then d.Visible = false end end
+				for i, d in ipairs(ESP.pickDraws) do if d and ESP.pickVis[i] then ESP.pickVis[i] = false d.Visible = false end end
 			end
 			return
 		end
@@ -1525,7 +1702,7 @@ do
 				if ce then ESP.visMap[ce.p] = Los.clear(cam.CFrame.Position, ce.char, ce.head or ce.hrp) end
 			end
 		end
-		if ESP.warnText then ESP.warnText.Visible = false end
+		warnHide()
 		if S.EspWarn then
 			local _, _, myHrpW = Lib.myChar()
 			if myHrpW then
@@ -1548,13 +1725,23 @@ do
 					end
 				end
 				if ESP.warnText and warn then
-					ESP.warnText.Text = "狙われてる！"
-					ESP.warnText.Size = 16
-					ESP.warnText.Center = true
-					ESP.warnText.Outline = true
-					ESP.warnText.Color = COL.FOV_RED
-					ESP.warnText.Position = Vector2.new(cam.ViewportSize.X / 2, 44)
-					ESP.warnText.Visible = true
+					if not ESP.warnInit then
+						ESP.warnInit = true
+						ESP.warnText.Text = "狙われてる！"
+						ESP.warnText.Size = 16
+						ESP.warnText.Center = true
+						ESP.warnText.Outline = true
+						ESP.warnText.Color = COL.FOV_RED
+					end
+					local vpXW = cam.ViewportSize.X
+					if ESP.warnVpX ~= vpXW then
+						ESP.warnVpX = vpXW
+						ESP.warnText.Position = Vector2.new(vpXW / 2, 44)
+					end
+					if not ESP.warnShown then
+						ESP.warnShown = true
+						ESP.warnText.Visible = true
+					end
 				end
 			end
 		end
@@ -1618,62 +1805,81 @@ do
 				local culled = not (onTop and onBot)
 				local onScreenBox = (not culled) and onTop and onBot and bot.Y > top.Y
 				if onScreenBox then
-					local h = bot.Y - top.Y
+					local h = q5(bot.Y - top.Y)
 					local w = h * 0.52
-					local x = top.X - w / 2
-					local y = top.Y
+					local x = q5(top.X - w / 2)
+					local y = q5(top.Y)
 					local pct = pct0
 					local col = col0
 					local visSig = visSig0
 					local geoSame = e._gx == x and e._gy == y and e._gw == w and e._gh == h and e._gcol == col and e._gpct == pct and e._gvis == visSig
+					local visDirty = false
 					if not geoSame then
 						e._hidden = false
+						e._renHidden = false
 						e._gx, e._gy, e._gw, e._gh, e._gcol, e._gpct, e._gvis = x, y, w, h, col, pct, visSig
 						local segs = cornerSegsInto(segBuf, x, y, w, h)
 						local propsDirty = not e._boxInit or e._boxCol ~= col
+						visDirty = not e._boxVis or propsDirty or e._gvisW ~= visSig
 						for i = 1, 8 do
 							local o, l = e.outlines[i], e.lines[i]
 							local sg = segs[i]
 							if o then
-								o.Visible = true
+								if visDirty then o.Visible = true end
 								if propsDirty then o.Thickness = COL.THICK + 2 o.Color = COL.BLACK o.Transparency = 0.9 end
 								o.From = Vector2.new(sg[1], sg[2]) o.To = Vector2.new(sg[3], sg[4])
 							end
 							if l then
-								l.Visible = true
+								if visDirty then l.Visible = true end
 								if propsDirty then l.Thickness = COL.THICK l.Color = col l.Transparency = 1 end
 								l.From = Vector2.new(sg[1], sg[2]) l.To = Vector2.new(sg[3], sg[4])
 							end
 						end
 						if propsDirty then e._boxInit = true e._boxCol = col end
 						if e.hpBg and S.EspHp then
-							e.hpBg.Filled = true e.hpBg.Color = COL.BLACK e.hpBg.Transparency = 0.85
+							if not e._hpInit then
+								e._hpInit = true
+								e.hpBg.Filled = true e.hpBg.Color = COL.BLACK e.hpBg.Transparency = 0.85
+								if e.hpFg then e.hpFg.Filled = true e.hpFg.Transparency = 1 end
+							end
 							e.hpBg.Position = Vector2.new(x - 7, y - 1) e.hpBg.Size = Vector2.new(4, h + 2)
 						end
 						if e.hpFg and S.EspHp then
 							local fh = h * pct
-							e.hpFg.Filled = true e.hpFg.Color = hpColor(pct) e.hpFg.Transparency = 1
+							local hpc = hpColor(pct)
+							if e._hpFgCol ~= hpc then e._hpFgCol = hpc e.hpFg.Color = hpc end
 							e.hpFg.Position = Vector2.new(x - 6, y + (h - fh)) e.hpFg.Size = Vector2.new(2, math.max(1, fh))
 						end
 						if e.name and S.EspName then
-							e.name.Size = S.EspTextSize e.name.Center = true e.name.Outline = true
-							e.name.Color = COL.WHITE
+							if e._nameSz ~= S.EspTextSize then
+								e._nameSz = S.EspTextSize
+								e.name.Size = S.EspTextSize e.name.Center = true e.name.Outline = true
+								e.name.Color = COL.WHITE
+							end
 							e.name.Position = Vector2.new(x + w / 2, y - 18)
 						end
 						if e.info and (S.EspDist or S.EspWeapon or S.EspHp or S.EspAgent) then
-							e.info.Size = math.max(8, S.EspTextSize - 1) e.info.Center = true e.info.Outline = true
-							e.info.Color = COL.INFO
+							if e._infoSz ~= S.EspTextSize then
+								e._infoSz = S.EspTextSize
+								e.info.Size = math.max(8, S.EspTextSize - 1) e.info.Center = true e.info.Outline = true
+								e.info.Color = COL.INFO
+							end
 							e.info.Position = Vector2.new(x + w / 2, y + h + 3)
 						end
 					end
-					if not geoSame then
+					if not geoSame and visDirty then
 						if e.hpBg then e.hpBg.Visible = S.EspHp end
 						if e.hpFg then e.hpFg.Visible = S.EspHp end
 						if e.name then e.name.Visible = S.EspName end
 						if e.info then e.info.Visible = S.EspDist or S.EspWeapon or S.EspHp or S.EspAgent end
+						e._boxVis = true
+						e._gvisW = visSig
 					end
 					if e.name then
-						if S.EspName and textTick then e.name.Text = p.DisplayName end
+						if S.EspName and textTick then
+							local dn = p.DisplayName
+							if e._nameTxt ~= dn then e._nameTxt = dn e.name.Text = dn end
+						end
 					end
 					if e.info then
 						local showInfo = S.EspDist or S.EspWeapon or S.EspHp or S.EspAgent
@@ -1694,7 +1900,11 @@ do
 									local wname = Lib.weaponOf(ce.char)
 									if wname then parts[#parts + 1] = wname end
 								end
-								e.info.Text = table.concat(parts, "  ")
+								local built = table.concat(parts, "  ")
+								if e._infoTxt ~= built then
+									e._infoTxt = built
+									e.info.Text = built
+								end
 								e._infoBuilt = true
 							end
 						end
@@ -1707,7 +1917,7 @@ do
 					rr.e, rr.col, rr.headPos, rr.bot, rr.char = e, col, headPos, bot, ce.char
 					rr.team, rr.head, rr.hrp, rr.rootPos, rr.dist = isTeam, head, hrp, hpPos, ce.dist
 				else
-					espHide(e)
+					espHideRen(e)
 					ESP.offN += 1
 					local oo = ESP.off[ESP.offN]
 					if not oo then oo = {} ESP.off[ESP.offN] = oo end
@@ -1722,10 +1932,12 @@ do
 			local n = item.list == "ren" and ESP.renN or ESP.offN
 			if on then
 				ESP.itemOff[item.id] = nil
-				for i = 1, n do
-					local entry = lst[i]
-					item.ensure(entry.e)
-					item.draw(cam, entry)
+				if not item.rate or (ESP.stepN % item.rate) == 0 then
+					for i = 1, n do
+						local entry = lst[i]
+						item.ensure(entry.e)
+						item.draw(cam, entry)
+					end
 				end
 			elseif not ESP.itemOff[item.id] then
 				ESP.itemOff[item.id] = true
@@ -1742,7 +1954,7 @@ do
 			end
 			drawPickups(cam)
 		else
-			for _, d in ipairs(ESP.pickDraws) do if d then d.Visible = false end end
+			for i, d in ipairs(ESP.pickDraws) do if d and ESP.pickVis[i] then ESP.pickVis[i] = false d.Visible = false end end
 		end
 		for p, e in pairs(ESP.pool) do
 			if not seen[p] then espHide(e) end
@@ -1770,6 +1982,7 @@ do
 		for p in pairs(ESP.pool) do espRemove(p) end
 		for _, d in ipairs(ESP.pickDraws) do if d then pcall(function() d:Remove() end) end end
 		ESP.pickDraws = {}
+		ESP.pickVis = {}
 		if ESP.warnText then pcall(function() ESP.warnText:Remove() end) ESP.warnText = nil end
 		if S.CamFovOn then
 			local c = Workspace.CurrentCamera
@@ -1972,8 +2185,10 @@ do
 		local okM, isMesh = pcall(function() return inst:IsA("MeshPart") end)
 		if okM and isMesh then
 			if optClaimWrite(cat, inst, "TextureID", "") then wrote = true end
-			local okE, rf = pcall(function() return Enum.RenderFidelity.Performance end)
-			if okE and rf ~= nil and optClaimWrite(cat, inst, "RenderFidelity", rf) then wrote = true end
+			if cat ~= 4 then
+				local okE, rf = pcall(function() return Enum.RenderFidelity.Performance end)
+				if okE and rf ~= nil and optClaimWrite(cat, inst, "RenderFidelity", rf) then wrote = true end
+			end
 			local okE2, sm = pcall(function() return Enum.Material.SmoothPlastic end)
 			if okE2 and sm ~= nil and optClaimWrite(cat, inst, "Material", sm) then wrote = true end
 			if optClaimWrite(cat, inst, "CastShadow", false) then wrote = true end
@@ -2056,7 +2271,8 @@ do
 		OPT.pend[#OPT.pend + 1] = inst
 		OPT.cov.enq += 1
 	end
-	local function optEnqueueScan(list)
+	local optRelevant
+	local function optEnqueueScan(list, filtered)
 		if not list then return end
 		OPT.bulk = true
 		local cam = Workspace.CurrentCamera
@@ -2067,18 +2283,22 @@ do
 		end
 		local parts = nil
 		for _, v in ipairs(list) do
-			local okB, isPart = pcall(function() return v:IsA("BasePart") end)
-			if okB and isPart and cp then
-				if not parts then parts = {} end
-				local okP, pos = pcall(function() return v.Position end)
-				local d = 0
-				if okP and pos then
-					local dx, dy, dz = pos.X - cp.X, pos.Y - cp.Y, pos.Z - cp.Z
-					d = dx * dx + dy * dy + dz * dz
-				end
-				parts[#parts + 1] = { v = v, d = d }
+			if filtered and not optRelevant(v) then
+				-- skip: トリガー経由の投入では無関係なクラスをキューに入れない
 			else
-				optEnqueue(v)
+				local okB, isPart = pcall(function() return v:IsA("BasePart") end)
+				if okB and isPart and cp then
+					if not parts then parts = {} end
+					local okP, pos = pcall(function() return v.Position end)
+					local d = 0
+					if okP and pos then
+						local dx, dy, dz = pos.X - cp.X, pos.Y - cp.Y, pos.Z - cp.Z
+						d = dx * dx + dy * dy + dz * dz
+					end
+					parts[#parts + 1] = { v = v, d = d }
+				else
+					optEnqueue(v)
+				end
 			end
 		end
 		if parts then
@@ -2134,17 +2354,18 @@ do
 		OPT.qualStuck = (okR2 and back == target) or false
 	end
 	local OPT_HOT_CLASS = { ParticleEmitter = true, Trail = true, Beam = true, Atmosphere = true, Decal = true, Texture = true, SurfaceAppearance = true, SpecialMesh = true, BloomEffect = true, SunRaysEffect = true, DepthOfFieldEffect = true, BlurEffect = true }
-	local function optRelevant(inst)
+	optRelevant = function(inst)
 		local ok, r = pcall(function()
 			if inst:IsA("BasePart") then return true end
 			return OPT_HOT_CLASS[inst.ClassName] == true
 		end)
 		return ok and r == true
 	end
-	local function optEnsureConns()
+	local function optArmDeep()
 		if not OPT.connWs then
 			local ok, c = pcall(function()
 				return Workspace.DescendantAdded:Connect(function(inst)
+					OPT.cov.cbA += 1
 					if OPT.level > 0 and optRelevant(inst) then optEnqueue(inst) end
 				end)
 			end)
@@ -2153,11 +2374,71 @@ do
 		if not OPT.connLight then
 			local ok, c = pcall(function()
 				return Lighting.DescendantAdded:Connect(function(inst)
+					OPT.cov.cbA += 1
 					if OPT.level > 0 and optRelevant(inst) then optEnqueue(inst) end
 				end)
 			end)
 			if ok then OPT.connLight = c end
 		end
+	end
+	local function optDisarmDeep()
+		if OPT.connWs then pcall(function() OPT.connWs:Disconnect() end) OPT.connWs = nil end
+		if OPT.connLight then pcall(function() OPT.connLight:Disconnect() end) OPT.connLight = nil end
+	end
+	local function optSyncMapWatch()
+		local mf = mapFolder()
+		if mf == OPT.mapRef then return end
+		if OPT.trigMap then pcall(function() OPT.trigMap:Disconnect() end) OPT.trigMap = nil end
+		OPT.mapRef = mf
+		if mf and OPT.level > 0 then
+			local ok, c = pcall(function()
+				return mf.DescendantAdded:Connect(function(inst)
+					OPT.cov.cbM += 1
+					if OPT.level > 0 and optRelevant(inst) then optEnqueue(inst) end
+				end)
+			end)
+			if ok then OPT.trigMap = c end
+		end
+	end
+	local function optOnTopChild(inst)
+		if OPT.level <= 0 or not inst then return end
+		local okN, nm = pcall(function() return inst.Name end)
+		if okN and nm == "Map" then optSyncMapWatch() end
+		if inst == LP.Character then return end
+		local okH, hasHum = pcall(function() return inst:FindFirstChildOfClass("Humanoid") ~= nil end)
+		if okH and hasHum then return end
+		local list = { inst }
+		local okD, des = pcall(function() return inst:GetDescendants() end)
+		if okD and des then for _, d in ipairs(des) do list[#list + 1] = d end end
+		optEnqueueScan(list, true)
+	end
+	local function optArmTriggers()
+		if not OPT.trigWs then
+			local ok, c = pcall(function()
+				return Workspace.ChildAdded:Connect(function(inst)
+					OPT.cov.cbC += 1
+					guard(optOnTopChild, inst)
+				end)
+			end)
+			if ok then OPT.trigWs = c end
+		end
+		if not OPT.trigLight then
+			local ok, c = pcall(function()
+				return Lighting.ChildAdded:Connect(function(inst)
+					OPT.cov.cbC += 1
+					if OPT.level > 0 and optRelevant(inst) then optEnqueue(inst) end
+				end)
+			end)
+			if ok then OPT.trigLight = c end
+		end
+		optSyncMapWatch()
+	end
+	local function optDisarmAll()
+		optDisarmDeep()
+		if OPT.trigWs then pcall(function() OPT.trigWs:Disconnect() end) OPT.trigWs = nil end
+		if OPT.trigLight then pcall(function() OPT.trigLight:Disconnect() end) OPT.trigLight = nil end
+		if OPT.trigMap then pcall(function() OPT.trigMap:Disconnect() end) OPT.trigMap = nil end
+		OPT.mapRef = nil
 	end
 	local function optRefresh()
 		local want1 = OPT.level >= 1
@@ -2165,34 +2446,41 @@ do
 		local want3 = OPT.level >= 3
 		local want4 = OPT.level >= 4
 		if not want1 and not want2 and not want3 and not want4 then
-			if OPT.connWs then pcall(function() OPT.connWs:Disconnect() end) OPT.connWs = nil end
-			if OPT.connLight then pcall(function() OPT.connLight:Disconnect() end) OPT.connLight = nil end
+			optDisarmAll()
 			OPT.pend = {}
 			OPT.pendHead = 1
 			OPT.pendSet = {}
 			OPT.bulk = false
 		end
+		local scanned = false
 		if want1 and not OPT.applied[1] then
 			OPT.applied[1] = true
+			scanned = true
 			optScanWorkspace()
 			optScanLighting()
 		end
 		if want2 and not OPT.applied[2] then
 			OPT.applied[2] = true
+			scanned = true
 			optScanLighting()
 			optScanCamera()
 			optApplyTerrain()
 		end
 		if want3 and not OPT.applied[3] then
 			OPT.applied[3] = true
+			scanned = true
 			optScanWorkspace()
 			optApplyQuality()
 		end
 		if want4 and not OPT.applied[4] then
 			OPT.applied[4] = true
+			scanned = true
 			optScanWorkspace()
 		end
-		if want1 or want2 or want3 or want4 then optEnsureConns() end
+		if want1 or want2 or want3 or want4 then
+			optArmTriggers()
+			if scanned then optArmDeep() end
+		end
 		local restored = nil
 		if not want4 and OPT.applied[4] then
 			OPT.applied[4] = false
@@ -2241,6 +2529,7 @@ do
 				OPT.pendHead = 1
 				OPT.pendSet = {}
 				OPT.bulk = false
+				optDisarmDeep()
 			end
 			return
 		end
@@ -2265,6 +2554,7 @@ do
 			OPT.pendHead = 1
 			OPT.pendSet = {}
 			OPT.bulk = false
+			optDisarmDeep()
 		elseif OPT.pendHead > 512 then
 			local last = #OPT.pend
 			table.move(OPT.pend, OPT.pendHead, last, 1)
@@ -2275,6 +2565,19 @@ do
 	OptSys.setLevel = optSetLevel
 	OptSys.slice = optSlice
 	OptSys.classify = optClassify
+	if LP and LP.CharacterAdded then
+		local respawnConn = nil
+		local okRC = pcall(function()
+			respawnConn = LP.CharacterAdded:Connect(function()
+				if OPT.level > 0 then
+					optScanWorkspace()
+					optScanLighting()
+					optArmDeep()
+				end
+			end)
+		end)
+		if okRC and respawnConn then Core.connObj(respawnConn) end
+	end
 	S._optSet = function(on) optSetLevel(on and 1 or 0) end
 	S._optSetExtreme = function(on) optSetLevel(on and 3 or 0) end
 	S._optSetLevel = optSetLevel
@@ -2287,6 +2590,9 @@ do
 			pending = optPending(),
 			enq = OPT.cov.enq,
 			done = OPT.cov.done,
+			cbA = OPT.cov.cbA,
+			cbC = OPT.cov.cbC,
+			cbM = OPT.cov.cbM,
 			seen = OPT.cov.seen,
 			wrote = OPT.cov.wrote,
 			skipped = OPT.restoreSkipped,
@@ -2376,6 +2682,7 @@ do
 			if MOV[k] then pcall(function() MOV[k]:Destroy() end) MOV[k] = nil end
 		end
 		MOV.flyHrp = nil
+		MOV.flyVx, MOV.flyVy, MOV.flyVz, MOV.flySpd = nil, nil, nil, nil
 	end
 	local function ensureFly(hrp)
 		if MOV.flyLv and MOV.flyHrp == hrp and MOV.flyLv.Parent ~= nil then return true end
@@ -2410,6 +2717,9 @@ do
 		end
 		MOV.noclipOrig = {}
 		MOV.noclipOn = false
+		MOV.ncParts = nil
+		MOV.ncChar = nil
+		MOV.ncAge = nil
 	end
 	local function moveStep()
 		if S.Fly then
@@ -2419,8 +2729,11 @@ do
 				if ensureFly(hrp) then
 					local md = hum.MoveDirection
 					local vert = (MOV.up and 1 or 0) - (MOV.down and 1 or 0)
-					local vel = Vector3.new(md.X * S.FlySpeed, vert * S.FlySpeed, md.Z * S.FlySpeed)
-					pcall(function() MOV.flyLv.VectorVelocity = vel end)
+					if MOV.flyVx ~= md.X or MOV.flyVy ~= vert or MOV.flyVz ~= md.Z or MOV.flySpd ~= S.FlySpeed then
+						MOV.flyVx, MOV.flyVy, MOV.flyVz, MOV.flySpd = md.X, vert, md.Z, S.FlySpeed
+						local vel = Vector3.new(md.X * S.FlySpeed, vert * S.FlySpeed, md.Z * S.FlySpeed)
+						pcall(function() MOV.flyLv.VectorVelocity = vel end)
+					end
 					local lv = cam.CFrame.LookVector
 					local hm = math.sqrt(lv.X * lv.X + lv.Z * lv.Z)
 					if hm > 0.05 then
@@ -2439,14 +2752,27 @@ do
 			local char = LP.Character
 			if char then
 				MOV.noclipOn = true
-				for _, part in ipairs(char:GetDescendants()) do
-					local okB, isPart = pcall(function() return part:IsA("BasePart") end)
-					if okB and isPart then
-						if MOV.noclipOrig[part] == nil then
-							local okC, cc = pcall(function() return part.CanCollide end)
-							if okC then MOV.noclipOrig[part] = cc end
+				MOV.ncAge = (MOV.ncAge or 0) + 1
+				if MOV.ncChar ~= char or not MOV.ncParts or MOV.ncAge > 45 then
+					MOV.ncChar = char
+					MOV.ncAge = 0
+					local parts = {}
+					for _, part in ipairs(char:GetDescendants()) do
+						local okB, isPart = pcall(function() return part:IsA("BasePart") end)
+						if okB and isPart then parts[#parts + 1] = part end
+					end
+					MOV.ncParts = parts
+				end
+				for _, part in ipairs(MOV.ncParts) do
+					if MOV.noclipOrig[part] == nil then
+						local okC, cc = pcall(function() return part.CanCollide end)
+						if okC then
+							MOV.noclipOrig[part] = cc
+							if cc then pcall(function() part.CanCollide = false end) end
 						end
-						pcall(function() part.CanCollide = false end)
+					else
+						local okC, cc = pcall(function() return part.CanCollide end)
+						if okC and cc then pcall(function() part.CanCollide = false end) end
 					end
 				end
 			end
@@ -3098,6 +3424,7 @@ do
 	end
 	local function phasePick(dt)
 		AIM.pickP, AIM.pickPart = nil, nil
+		AIM.framePred = {}
 		if not S.Aimbot and not S.Trigger then
 			S.Locked = nil
 			S.Target = nil
@@ -3126,8 +3453,10 @@ do
 	end
 	local function phaseFire(dt)
 		local cam = Workspace.CurrentCamera
-		if not cam or not AIM.pickP or not AIM.pickPart then return end
-		triggerStepF(cam, AIM.pickP, AIM.pickPart)
+		if cam and AIM.pickP and AIM.pickPart then
+			triggerStepF(cam, AIM.pickP, AIM.pickPart)
+		end
+		AIM.framePred = nil
 	end
 	local function phaseMove(dt)
 		moveStepF()
@@ -3165,6 +3494,7 @@ do
 	end
 	local function mainStep(dt)
 		resetBudgetsF()
+		AIM.framePred = nil
 		for _, ph in ipairs(PHASES) do
 			ph.fn = PHASE_FNS[ph.name]
 			runPhase(ph, dt)
