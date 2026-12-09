@@ -76,7 +76,7 @@ local S = {
     espDistance = true,
     espColor = "Red",
     espSkeleton = false,
-    espBoxStyle = "Box",
+    espBoxStyle = "Corner",
     espHeadDot = false,
     espArrows = true,
     espTargetCol = true,
@@ -1847,6 +1847,7 @@ local function LoadConfig(silentLoad)
     SanitizeConfig()
     if ok then
         if R.guiSyncFns then for _, f in ipairs(R.guiSyncFns) do pcall(f) end end
+        S.espBoxStyle = "Corner"
         if R.osageWindow and R.guiKeyUsed and R.guiKeyUsed ~= S.guiKey and R.buildGuiFn then
             local w = R.osageWindow
             R.osageWindow = nil
@@ -1881,7 +1882,7 @@ local function BuildGui()
     if not OSAGE then return end
     R.guiSyncFns = {}
     local okW, Window = pcall(function()
-        return OSAGE:CreateWindow({ Title = "mvs2", Subtitle = "v27", Config = "mvs2", ToggleKey = S.guiKey })
+        return OSAGE:CreateWindow({ Title = "mvs2", Subtitle = "v28", Config = "mvs2", ToggleKey = S.guiKey })
     end)
     if not okW or not Window then return end
     R.osageWindow = Window
@@ -1970,7 +1971,6 @@ local function BuildGui()
         local sec = TabESP:Section("ESP")
         Tog(sec, "有効", "esp")
         Tog(sec, "ボックス", "espChams")
-        Drop(sec, "ボックス形式", "espBoxStyle", { { "通常", "Box" }, { "コーナー", "Corner" } })
         Tog(sec, "スケルトン", "espSkeleton")
         Tog(sec, "頭ドット", "espHeadDot")
         Tog(sec, "名前", "espName")
