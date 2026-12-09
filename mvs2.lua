@@ -35,7 +35,6 @@ local S = {
     silentMouse = true,
     silentRay = true,
     silentCamRay = true,
-    camSafe = true,
     fireGate = true,
     weaponMode = "Auto",
     knifeSpeed = 130,
@@ -1029,11 +1028,11 @@ local function RestoreTouch(full)
             local okE = pcall(function() pm:Enable() end)
             if not okE then R.pmCache = nil end
         end
-        if not S.camSafe then CornerTouch() end
+        CornerTouch()
     end
 end
 local function CamFix()
-    if S.camSafe or R.dead or R.charDead then return end
+    if R.dead or R.charDead then return end
     if R.aliveAt and os.clock() - R.aliveAt < 1.5 then return end
     local c = Cam()
     if not c then return end
@@ -1882,7 +1881,7 @@ local function BuildGui()
     if not OSAGE then return end
     R.guiSyncFns = {}
     local okW, Window = pcall(function()
-        return OSAGE:CreateWindow({ Title = "mvs2", Subtitle = "v28", Config = "mvs2", ToggleKey = S.guiKey })
+        return OSAGE:CreateWindow({ Title = "mvs2", Subtitle = "v29", Config = "mvs2", ToggleKey = S.guiKey })
     end)
     if not okW or not Window then return end
     R.osageWindow = Window
@@ -1987,7 +1986,6 @@ local function BuildGui()
     do
         local sec = TabSys:Section("状態")
         R.statusPara = sec:Paragraph("…")
-        Tog(sec, "カメラ安全", "camSafe")
         local secF = TabSys:Section("FPS")
         R.fpsPara = secF:Paragraph("…")
         Tog(secF, "FPSブースト", "fpsBoost", function() FpsApply() end)
