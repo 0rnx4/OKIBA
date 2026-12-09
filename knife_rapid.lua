@@ -1,7 +1,7 @@
--- knife rapid (MVS2)
--- analysis result: after a throw, the knife's state machine stays in "Throw"
--- for about 0.75 seconds, and that wait is the real reload.
--- this sets that wait to 0 and keeps pressing for you.
+-- rapid (MVS2) : knife + gun
+-- analysis result: after a shot / throw, the tool's state machine stays in
+-- "Fire" / "Throw" for a while, and that wait is the real speed limit.
+-- this sets those waits to 0 (and the written reload time too) and keeps pressing.
 -- phone: tap the button to start / stop. drag it to move it.
 
 local Players = game:GetService("Players")
@@ -9,13 +9,13 @@ local LP = Players.LocalPlayer
 local RS = game:GetService("ReplicatedStorage")
 local UIS = game:GetService("UserInputService")
 
--- 1) capture the knife's state machines by watching their state changes.
+-- 1) capture the tools' state machines by watching their state changes.
 -- a new one is made for every match / respawn, so keep them all.
-local knifeFSMs = {}
-local knifeFSM = nil
-local function hookFSM()
+local knifeFSMs, gunFSMs = {}, {}
+local latestFSM = nil
+local function hookModule(modName, store, sigA, sigB)
     local mod = nil
-    pcall(function() mod = require(RS.Client.Modules.Tool.FSM.KnifeFSM) end)
+    pcall(function() mod = require(RS.Client.Modules.Tool.FSM[modName]) end)
     if not mod or typeof(mod.NewMadFSM) ~= "function" or typeof(debug.getupvalues) ~= "function" then return end
     local cls = nil
     local ups = {}
@@ -33,9 +33,9 @@ local function hookFSM()
             cls[name] = function(self, ...)
                 if typeof(self) == "table" then
                     local states = rawget(self, "_states")
-                    if typeof(states) == "table" and states.Throw ~= nil and states.ChargeHold ~= nil then
-                        knifeFSMs[self] = true
-                        knifeFSM = self
+                    if typeof(states) == "table" and states[sigA] ~= nil and states[sigB] ~= nil then
+                        store[self] = true
+                        latestFSM = self
                     end
                 end
                 return orig(self, ...)
@@ -71,7 +71,7 @@ local function readStateDuration(states, name)
     return nil
 end
 
-local function patchFSM()
+local function patchFSMs()
     for fsm in pairs(knifeFSMs) do
         local states = rawget(fsm, "_states")
         if typeof(states) == "table" then
@@ -81,16 +81,28 @@ local function patchFSM()
             zeroState(states, "Fire")
             zeroState(states, "Equip")
         end
-        -- if it is already inside the wait, end it now
         local st = rawget(fsm, "State")
         if st == "Throw" or st == "Charge" or st == "ChargeHold" or st == "Fire" then
             pcall(function() fsm.Duration = 0 end)
             pcall(function() fsm.Progress = 1 end)
         end
     end
+    for fsm in pairs(gunFSMs) do
+        local states = rawget(fsm, "_states")
+        if typeof(states) == "table" then
+            zeroState(states, "Fire")
+            zeroState(states, "Reload")
+            zeroState(states, "Equip")
+        end
+        local st = rawget(fsm, "State")
+        if st == "Fire" or st == "Reload" then
+            pcall(function() fsm.Duration = 0 end)
+            pcall(function() fsm.Progress = 1 end)
+        end
+    end
 end
 
--- 2) also zero the written reload time in the tool settings (found earlier: 1.5s)
+-- 2) zero the written reload / fire times in every tool's settings, and refill
 local registry = nil
 local function findRegistry()
     if registry then return registry end
@@ -126,17 +138,19 @@ local function patchSettings()
             local usage = rawget(tool, "Usage")
             if typeof(usage) == "table" then
                 local st = rawget(usage, "Settings")
-                if typeof(st) == "table" and st.ClipSize == 1 then
+                if typeof(st) == "table" then
                     st.ReloadTime = 0
                     st.FireTime = 0
+                    st.EquipTime = 0
                     if rawget(usage, "IsReloading") then
                         pcall(function() usage:ReloadComplete() end)
                         pcall(function() usage.IsReloading = false end)
                     end
                     local clip = rawget(usage, "Clip")
-                    if typeof(clip) == "number" and clip < 1 then
-                        pcall(function() usage:SetClipAndAmmo(1, rawget(usage, "Ammo")) end)
-                        pcall(function() usage.Clip = 1 end)
+                    local size = st.ClipSize
+                    if typeof(clip) == "number" and typeof(size) == "number" and clip < size then
+                        pcall(function() usage:SetClipAndAmmo(size, rawget(usage, "Ammo")) end)
+                        pcall(function() usage.Clip = size end)
                     end
                 end
             end
@@ -223,8 +237,8 @@ corner.CornerRadius = UDim.new(0, 10)
 corner.Parent = btn
 
 local status = Instance.new("TextLabel")
-status.Size = UDim2.new(0, 200, 0, 54)
-status.Position = UDim2.new(1, -212, 0.5, 30)
+status.Size = UDim2.new(0, 210, 0, 54)
+status.Position = UDim2.new(1, -222, 0.5, 30)
 status.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
 status.BackgroundTransparency = 0.35
 status.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -261,7 +275,7 @@ UIS.InputChanged:Connect(function(io)
         if math.abs(d.X) > 8 or math.abs(d.Y) > 8 then moved = true end
         if moved then
             btn.Position = UDim2.new(btnStart.X.Scale, btnStart.X.Offset + d.X, btnStart.Y.Scale, btnStart.Y.Offset + d.Y)
-            status.Position = UDim2.new(btn.Position.X.Scale, btn.Position.X.Offset - 90, btn.Position.Y.Scale, btn.Position.Y.Offset + 54)
+            status.Position = UDim2.new(btn.Position.X.Scale, btn.Position.X.Offset - 100, btn.Position.Y.Scale, btn.Position.Y.Offset + 54)
         end
     end
 end)
@@ -271,17 +285,23 @@ UIS.InputEnded:Connect(function(io)
     end
 end)
 
-hookFSM()
+hookModule("KnifeFSM", knifeFSMs, "Throw", "ChargeHold")
+hookModule("GunFSM", gunFSMs, "Fire", "Reload")
 
 task.spawn(function()
     while true do
-        if not knifeFSM then
-            status.Text = "ナイフの仕組みはまだ捕まってない（ナイフを出し直すと捕まる）"
+        if not latestFSM then
+            status.Text = "武器の仕組みはまだ捕まってない（武器を出し直すと捕まる）"
         else
-            local states = rawget(knifeFSM, "_states")
-            local d = typeof(states) == "table" and readStateDuration(states, "Throw") or nil
-            status.Text = string.format("状態 %s / 投げの待ち %s秒",
-                tostring(rawget(knifeFSM, "State")), d ~= nil and tostring(d) or "?")
+            local states = rawget(latestFSM, "_states")
+            local line = "状態 " .. tostring(rawget(latestFSM, "State"))
+            if typeof(states) == "table" then
+                local d1 = readStateDuration(states, "Throw")
+                local d2 = readStateDuration(states, "Fire")
+                if d1 ~= nil then line = line .. " / 投げの待ち " .. tostring(d1) .. "秒" end
+                if d2 ~= nil then line = line .. " / 撃ちの待ち " .. tostring(d2) .. "秒" end
+            end
+            status.Text = line
         end
         task.wait(0.25)
     end
@@ -290,7 +310,7 @@ end)
 task.spawn(function()
     while true do
         if on then
-            patchFSM()
+            patchFSMs()
             patchSettings()
             local fn = findPressFn()
             if fn then
