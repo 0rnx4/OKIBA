@@ -1,11 +1,9 @@
--- knife throw rapid (MVS2)
--- like the video: hold the knife, turn it on, and it keeps throwing.
--- tap the button to start / stop. drag the button to move it.
+-- knife rapid (MVS2)
+-- presses the game's own throw/stab button from the inside, over and over.
+-- tap the on-screen button to start / stop. drag it to move it.
 
 local Players = game:GetService("Players")
 local LP = Players.LocalPlayer
-
-local BURST = 4 -- throws per frame (the game has its own limit, extra ones do nothing)
 
 local WORDS = { "knife", "dagger", "blade", "katana", "sword", "kunai", "scythe", "axe", "shank", "shiv" }
 
@@ -18,27 +16,69 @@ local function isKnife(tool)
     return false
 end
 
-local function throwRemote(tool)
-    local found = nil
-    pcall(function()
-        for _, ch in ipairs(tool:GetDescendants()) do
-            if ch:IsA("RemoteEvent") and string.find(string.lower(ch.Name), "throw", 1, true) then
-                found = ch
-                return
+-- find the function the game's own button calls when pressed.
+-- it takes "UseToolBegan" / "UseToolEnded" (found by looking inside the button).
+local pressFn = nil
+local function findPressFn()
+    if pressFn then return pressFn end
+    local pg = LP:FindFirstChildOfClass("PlayerGui")
+    local gui = pg and pg:FindFirstChild("MobileButtonsGUI")
+    if not gui then return nil end
+    local btn = nil
+    for _, d in ipairs(gui:GetDescendants()) do
+        if d.Name == "ButtonText" then
+            local t = nil
+            pcall(function() t = d.Text end)
+            if t == "投げる" or t == "刺す" then
+                local b = d
+                for _ = 1, 4 do
+                    b = b and b.Parent
+                    if b and b:IsA("GuiButton") then break end
+                end
+                btn = b
             end
         end
-    end)
-    return found
+    end
+    if not btn or typeof(getconnections) ~= "function" or typeof(debug.getupvalues) ~= "function" then return nil end
+    local ev = nil
+    pcall(function() ev = btn.MouseButton1Click end)
+    if not ev then return nil end
+    local conns = {}
+    pcall(function() conns = getconnections(ev) end)
+    for _, c in ipairs(conns) do
+        local f = c and c.Function
+        if f then
+            local ups = {}
+            pcall(function() ups = debug.getupvalues(f) end)
+            for _, u in pairs(ups) do
+                if typeof(u) == "table" and u.GuiButton ~= nil and typeof(u.OnClick) == "function" then
+                    local cups = {}
+                    pcall(function() cups = debug.getupvalues(u.OnClick) end)
+                    for _, cu in pairs(cups) do
+                        if typeof(cu) == "function" then
+                            local src = ""
+                            pcall(function() src = tostring(debug.getinfo(cu).short_src) end)
+                            if string.find(src, "MobileButtonsGui", 1, true) then
+                                pressFn = cu
+                                return pressFn
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
 end
 
 local on = false
 local dead = false
 
-local gui = Instance.new("ScreenGui")
-gui.Name = "kr" .. tostring(math.random(1000, 9999))
-gui.ResetOnSpawn = false
-gui.DisplayOrder = 999
-pcall(function() gui.Parent = LP:WaitForChild("PlayerGui") end)
+local gui2 = Instance.new("ScreenGui")
+gui2.Name = "kr" .. tostring(math.random(1000, 9999))
+gui2.ResetOnSpawn = false
+gui2.DisplayOrder = 999
+pcall(function() gui2.Parent = LP:WaitForChild("PlayerGui") end)
 
 local btn = Instance.new("TextButton")
 btn.Size = UDim2.new(0, 92, 0, 44)
@@ -50,7 +90,7 @@ btn.TextSize = 15
 btn.Font = Enum.Font.BuilderSansBold
 btn.Text = "連射 OFF"
 btn.AutoButtonColor = true
-btn.Parent = gui
+btn.Parent = gui2
 local corner = Instance.new("UICorner")
 corner.CornerRadius = UDim.new(0, 10)
 corner.Parent = btn
@@ -60,7 +100,6 @@ local function paint()
     btn.BackgroundColor3 = on and Color3.fromRGB(120, 30, 30) or Color3.fromRGB(30, 30, 30)
 end
 
--- drag + tap (tap = short touch without moving)
 local dragging, dragStart, btnStart, moved = false, nil, nil, false
 btn.InputBegan:Connect(function(io)
     if io.UserInputType == Enum.UserInputType.Touch or io.UserInputType == Enum.UserInputType.MouseButton1 then
@@ -92,17 +131,15 @@ task.spawn(function()
         if on then
             local char = LP.Character
             local tool = char and char:FindFirstChildOfClass("Tool")
-            if isKnife(tool) then
-                local remote = throwRemote(tool)
-                for _ = 1, BURST do
-                    if remote then
-                        pcall(function() remote:FireServer() end)
-                    else
-                        pcall(function() tool:Activate() end)
-                    end
-                end
+            local fn = isKnife(tool) and findPressFn()
+            if fn then
+                pcall(function() fn("UseToolBegan") end)
+                task.wait(0.03)
+                pcall(function() fn("UseToolEnded") end)
+                task.wait(0.03)
+            else
+                task.wait(0.25)
             end
-            task.wait()
         else
             task.wait(0.15)
         end
