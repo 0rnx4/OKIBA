@@ -1,4 +1,4 @@
--- knife probe 6: read the exact action name the stab/throw button fires.
+-- knife probe 7 (deep scan): find the code that receives UseTool, and what it holds.
 local Players = game:GetService("Players")
 local LP = Players.LocalPlayer
 local out = {}
@@ -24,16 +24,34 @@ local function valStr(v)
     end
 end
 
-local function dumpFn(label, f)
-    if typeof(f) ~= "function" then add(label .. " is " .. typeof(f)) return end
-    add(label .. " " .. valStr(f))
-    if typeof(getconstants) == "function" then
-        local cs = {}
-        pcall(function() cs = getconstants(f) end)
-        for i, cv in pairs(cs) do
-            if typeof(cv) == "string" or typeof(cv) == "number" or typeof(cv) == "boolean" then
-                add("  const[" .. tostring(i) .. "] " .. typeof(cv) .. " | " .. tostring(cv))
-            end
+local RS = game:GetService("ReplicatedStorage")
+local client = RS:FindFirstChild("Client")
+add("== modules under Client ==")
+local mods = {}
+if client then
+    for _, d in ipairs(client:GetDescendants()) do
+        if d:IsA("ModuleScript") then
+            table.insert(mods, d)
+            add(d:GetFullName())
+        end
+    end
+end
+
+local function scanFn(label, f)
+    if typeof(getconstants) ~= "function" then return end
+    local cs = {}
+    pcall(function() cs = getconstants(f) end)
+    local hit = false
+    for _, cv in pairs(cs) do
+        if typeof(cv) == "string" and (string.find(cv, "UseTool", 1, true) or string.find(cv, "Throw", 1, true) or string.find(cv, "Reload", 1, true)) then
+            hit = true
+        end
+    end
+    if not hit then return end
+    add("== HIT " .. label .. " " .. valStr(f))
+    for i, cv in pairs(cs) do
+        if typeof(cv) == "string" or typeof(cv) == "number" then
+            add("  const[" .. tostring(i) .. "] " .. typeof(cv) .. " | " .. tostring(cv))
         end
     end
     if typeof(debug.getupvalues) == "function" then
@@ -45,53 +63,26 @@ local function dumpFn(label, f)
     end
 end
 
-local pg = LP:FindFirstChildOfClass("PlayerGui")
-local gui = pg and pg:FindFirstChild("MobileButtonsGUI")
-local btn2 = nil
-if gui then
-    for _, d in ipairs(gui:GetDescendants()) do
-        if d.Name == "ButtonText" then
-            local t = nil
-            pcall(function() t = d.Text end)
-            if t == "投げる" or t == "刺す" then
-                local b = d
-                for _ = 1, 4 do
-                    b = b and b.Parent
-                    if b and b:IsA("GuiButton") then break end
-                end
-                btn2 = b
-                add("button label: " .. tostring(t))
-            end
+local function scanTable(label, t, depth, seen)
+    if typeof(t) ~= "table" or seen[t] then return end
+    seen[t] = true
+    for k, v in pairs(t) do
+        if typeof(v) == "function" then
+            scanFn(label .. "." .. tostring(k), v)
+        elseif typeof(v) == "table" and depth > 0 then
+            scanTable(label .. "." .. tostring(k), v, depth - 1, seen)
         end
     end
 end
 
-if btn2 and typeof(getconnections) == "function" then
-    local ev = nil
-    pcall(function() ev = btn2.MouseButton1Click end)
-    if ev then
-        local conns = {}
-        pcall(function() conns = getconnections(ev) end)
-        for _, c in ipairs(conns) do
-            local f = c and c.Function
-            if f and typeof(debug.getupvalues) == "function" then
-                local ups = {}
-                pcall(function() ups = debug.getupvalues(f) end)
-                for _, u in pairs(ups) do
-                    if typeof(u) == "table" and u.GuiButton ~= nil then
-                        for _, key in ipairs({ "OnClick", "OnDown", "OnUp" }) do
-                            local fn = nil
-                            pcall(function() fn = u[key] end)
-                            if typeof(fn) == "function" then dumpFn(key, fn) end
-                        end
-                    end
-                end
-            end
-        end
+add("== scanning module code (takes a few seconds) ==")
+for _, m in ipairs(mods) do
+    local okReq, res = pcall(function() return require(m) end)
+    if okReq and typeof(res) == "table" then
+        scanTable(m:GetFullName(), res, 1, {})
     end
-else
-    add("button or getconnections missing")
 end
+add("== done ==")
 
 local text = table.concat(out, "\n")
 local ok = false
