@@ -107,8 +107,6 @@ local R = {
     lastTrigger = 0,
     triggerPulse = 0,
     espFrame = 0,
-    espFailAt = 0,
-    toastN = 0,
     selfRay = false,
     hookMouse = false,
     hookRay = false,
@@ -117,16 +115,13 @@ local R = {
     espObjs = {},
     partsCache = {},
     teamCache = {},
-    classTool = {},
+    classTool = {}, classKids = {}, espFailP = {},
     className = {},
     myTeamKey = "",
     rootCache = setmetatable({}, { __mode = "k" }),
     stickyEnt = {},
     emptyParts = {},
     cmpFn = function(a, b) return a.key < b.key end,
-    multiIdx = 1,
-    multiCur = nil,
-    touchUi = false,
     playerList = nil,
     playerListAt = 0,
     dtEma = 1 / 60,
@@ -210,10 +205,11 @@ local function PlayerList()
     return R.playerList
 end
 local function RefreshClasses()
-    local lt, lc = nil, nil
+    local lt, lc, la = nil, nil, nil
     pcall(function() lt = LocalPlayer.Team end)
     pcall(function() lc = LocalPlayer.TeamColor end)
-    local tkey = tostring(lt) .. "/" .. tostring(lc)
+    pcall(function() la = LocalPlayer:GetAttribute("Team") end)
+    local tkey = tostring(lt) .. "/" .. tostring(lc) .. "/" .. tostring(la)
     if tkey ~= R.myTeamKey then
         R.myTeamKey = tkey
         R.teamCache = {}
@@ -222,9 +218,16 @@ local function RefreshClasses()
         local char = CharOf(p)
         local tool = nil
         if char then pcall(function() tool = char:FindFirstChildOfClass("Tool") end) end
-        if R.classTool[p] ~= tool or R.className[p] ~= (tool and tool.Name or nil) then
+        local kids = nil
+        if tool then pcall(function()
+            local nm = {}
+            for _, ch in ipairs(tool:GetChildren()) do nm[#nm + 1] = ch.Name end
+            kids = table.concat(nm, "|")
+        end) end
+        if R.classTool[p] ~= tool or R.className[p] ~= (tool and tool.Name or nil) or R.classKids[p] ~= kids then
             R.classTool[p] = tool
             R.className[p] = tool and tool.Name or nil
+            R.classKids[p] = kids
             local cls = tool and ToolClass(tool) or nil
             if p == LocalPlayer then R.myClass = cls else R.classCache[p] = cls end
         end
@@ -509,8 +512,9 @@ local function Predict(p, part, char)
         local origin = lroot and lroot.Position or pos
         local spd = S.knifeSpeed
         local ltool = lc and lc:FindFirstChildOfClass("Tool")
-        if R.tsTool ~= ltool then
+        if R.tsTool ~= ltool or (ltool and os.clock() - (R.tsAt or 0) > 1) then
             R.tsTool = ltool
+            R.tsAt = os.clock()
             R.tsVal = nil
             if ltool then
                 pcall(function()
@@ -862,7 +866,6 @@ local function SelectTarget()
             local idx = (start - 1 + k) % n + 1
             local e = CandBuf[idx]
             if TryCommitVisible(e) then
-                R.multiCur = idx
                 R.multiCurP = e.p
                 return
             end
@@ -874,7 +877,7 @@ local function SelectTarget()
     local holdK = S.sticky and 0.8 or 0.9
     for i = 1, n do
         local e = CandBuf[i]
-        if R.target and e.p ~= R.target and now < R.holdUntil and e.key > R.targetKey * holdK then
+        if R.target and e.p ~= R.target and now < R.holdUntil and e.key > R.targetKey - math.abs(R.targetKey) * (1 - holdK) then
         elseif TryCommitVisible(e) then
             R.holdUntil = now + holdT
             return
@@ -942,15 +945,15 @@ end
 local function SilentReady()
     if R.dead or R.charDead or not S.silent then return false end
     if not R.part or not R.pos then return false end
-    if not R.posAt or os.clock() - R.posAt > 0.1 then return false end
-    if R.targetPlr and R.part and R.part.Parent then
-        local tc = R.targetChar or CharOf(R.targetPlr)
-        if tc then
+    if R.target and R.part.Parent then
+        local tc = CharOf(R.target)
+        if tc and R.part:IsDescendantOf(tc) then
             R.predMemo = nil
-            local np = Predict(R.targetPlr, R.part, tc)
+            local np = Predict(R.target, R.part, tc)
             if np then R.pos = np R.posAt = os.clock() end
         end
     end
+    if not R.posAt or os.clock() - R.posAt > 0.1 then return false end
     if S.fireGate and not IsFiring() then return false end
     if not BendAllowed() then return false end
     return true
@@ -962,6 +965,13 @@ local function OriginNear(origin)
     local root = lc and RootOf(lc)
     if root and (origin - root.Position).Magnitude <= 30 then return true end
     return false
+end
+local function RayForwardOk(origin, dir)
+    local c = Cam()
+    if not c then return true end
+    if (origin - c.CFrame.Position).Magnitude > 30 then return true end
+    if not dir or dir.Magnitude <= 0 then return false end
+    return dir.Unit:Dot(c.CFrame.LookVector) > 0
 end
 local function ControlsModule()
     if R.pmCache then return R.pmCache end
@@ -1041,10 +1051,21 @@ local function CamFix()
     local hum = char:FindFirstChildOfClass("Humanoid")
     if not hum then return end
     pcall(function()
-        if c.CameraSubject ~= hum then
+        local subj = c.CameraSubject
+        if subj == nil then
             c.CameraSubject = hum
-        elseif c.CameraType ~= Enum.CameraType.Custom then
-            c.CameraType = Enum.CameraType.Custom
+        elseif subj == hum then
+            if c.CameraType ~= Enum.CameraType.Custom then c.CameraType = Enum.CameraType.Custom end
+        else
+            local dead = false
+            pcall(function()
+                if not subj.Parent then
+                    dead = true
+                elseif subj:IsA("Humanoid") and subj.Health <= 0 then
+                    if Players:GetPlayerFromCharacter(subj.Parent) == LocalPlayer then dead = true end
+                end
+            end)
+            if dead then c.CameraSubject = hum end
         end
     end)
 end
@@ -1134,12 +1155,12 @@ local function InstallHooks()
             local args = { ... }
             local nargs = select("#", ...)
             if isWsRay then
-                if method == "Raycast" and typeof(args[1]) == "Vector3" and typeof(args[2]) == "Vector3" and OriginNear(args[1]) then
+                if method == "Raycast" and typeof(args[1]) == "Vector3" and typeof(args[2]) == "Vector3" and OriginNear(args[1]) and RayForwardOk(args[1], args[2]) then
                     local len = args[2].Magnitude
                     local dir = (BendPos() or R.pos) - args[1]
                     if dir.Magnitude > 0 then args[2] = dir.Unit * len end
                     return oldName(self, table.unpack(args, 1, nargs))
-                elseif method ~= "Raycast" and typeof(args[1]) == "Ray" and OriginNear(args[1].Origin) then
+                elseif method ~= "Raycast" and typeof(args[1]) == "Ray" and OriginNear(args[1].Origin) and RayForwardOk(args[1].Origin, args[1].Direction) then
                     local r = args[1]
                     local dir = (BendPos() or R.pos) - r.Origin
                     if dir.Magnitude > 0 then dir = dir.Unit * r.Direction.Magnitude end
@@ -1154,7 +1175,6 @@ local function InstallHooks()
     end)
     if not ok2 then R.hookRay = false end
     end
-    R.hooksDone = (R.hookMouse or R.hookRay) == true
 end
 local ESP_COLORS = {
     Red = Color3.fromRGB(255, 70, 70),
@@ -1307,11 +1327,12 @@ local function BuildESP(p)
         return o
     end
     for _, d in ipairs(made) do pcall(function() d:Remove() end) end
-    R.espFailAt = os.clock()
+    if p then R.espFailP[p] = os.clock() end
     return nil
 end
 local function EnsureSkel(o)
     if o.draws.skel or not R.drawLine then return end
+    if o.ensureFailAt and os.clock() - o.ensureFailAt < 2 then return end
     local made = {}
     local ok, skel = pcall(function()
         local t = {}
@@ -1325,10 +1346,11 @@ local function EnsureSkel(o)
         end
         return t
     end)
-    if ok and skel then o.draws.skel = skel else for _, d in ipairs(made) do pcall(function() d:Remove() end) end end
+    if ok and skel then o.draws.skel = skel o.ensureFailAt = nil else o.ensureFailAt = os.clock() for _, d in ipairs(made) do pcall(function() d:Remove() end) end end
 end
 local function EnsureCorner(o)
     if o.draws.corner or not R.drawLine then return end
+    if o.ensureFailAt and os.clock() - o.ensureFailAt < 2 then return end
     local made = {}
     local ok, corner = pcall(function()
         local t = {}
@@ -1342,7 +1364,7 @@ local function EnsureCorner(o)
         end
         return t
     end)
-    if ok and corner then o.draws.corner = corner else for _, d in ipairs(made) do pcall(function() d:Remove() end) end end
+    if ok and corner then o.draws.corner = corner o.ensureFailAt = nil else o.ensureFailAt = os.clock() for _, d in ipairs(made) do pcall(function() d:Remove() end) end end
 end
 local function RefreshESP()
     if not DrawingOk or not S.esp then
@@ -1365,7 +1387,7 @@ local function RefreshESP()
                 local distW = root and (root.Position - (lroot and lroot.Position or c.CFrame.Position)).Magnitude or math.huge
                 if char and hum and hum.Health > 0 and root and not InHidden(char) and distW <= S.espMaxDist then
                     if S.espArrows then
-                        if not o and now - R.espFailAt > 2 then o = BuildESP(p) end
+                        if not o and now - (R.espFailP[p] or -9) > 2 then o = BuildESP(p) end
                         if o and o.draws.arrow then
                             local spA, onA = c:WorldToViewportPoint(root.Position)
                             local vp = c.ViewportSize
@@ -1419,7 +1441,7 @@ local function RefreshESP()
                         local bsp = c:WorldToViewportPoint(botW)
                         if tsp.Z > 0 and bsp.Z > 0 and bsp.Y > tsp.Y and (bsp.Y - tsp.Y) >= 6 then
                             local rsp = tsp
-                            if not o and now - R.espFailAt > 2 then o = BuildESP(p) end
+                            if not o and now - (R.espFailP[p] or -9) > 2 then o = BuildESP(p) end
                             if o then
                                 local h = bsp.Y - tsp.Y
                                 local w = h * 0.55
@@ -1487,7 +1509,7 @@ local function RefreshESP()
                                 local boxVis = S.espChams and not cornerMode
                                 d.box.Visible = boxVis
                                 if boxVis then
-                                    local bk = bx + by * 10000 + bw * 100000000 + bh * 10000000000
+                                    local bk = math.floor(bx + 0.5) + math.floor(by + 0.5) * 10000 + math.floor(bw + 0.5) * 100000000 + math.floor(bh + 0.5) * 10000000000
                                     if o.boxKey ~= bk then o.boxKey = bk d.box.Position = Vector2.new(bx, by) d.box.Size = Vector2.new(bw, bh) end
                                     if o.boxCol ~= col then o.boxCol = col d.box.Color = col end
                                     if o.boxA ~= alpha then o.boxA = alpha d.box.Transparency = alpha end
@@ -1533,7 +1555,9 @@ local function RefreshESP()
                                 if d.dot then
                                     d.dot.Visible = S.espHeadDot or (isTgt and S.espTargetCol)
                                     if d.dot.Visible then
-                                        local headP = o.headPart or PartOf(char, "Head")
+                                        local headP = o.headPart
+                                        if headP and not headP.Parent then headP = nil o.headPart = nil end
+                                        headP = headP or PartOf(char, "Head")
                                         local hsp = headP and c:WorldToViewportPoint(headP.Position) or tsp
                                         d.dot.Position = Vector2.new(hsp.X, hsp.Y)
                                         d.dot.Radius = math.clamp(h * 0.09, 2, 9) * ((isTgt and S.espTargetCol) and 1.35 or 1)
@@ -1659,7 +1683,6 @@ end
 local function FpsApply()
     local on = S.fpsBoost
     if R.fpsApplied == on then return end
-    R.fpsApplied = on
     pcall(function()
         local L = game:GetService("Lighting")
         if R.fpsLit == nil then
@@ -1707,7 +1730,7 @@ local function FpsApply()
     end)
     if on then
         if not R.fpsOrig then R.fpsOrig = setmetatable({}, { __mode = "k" }) end
-        for _, d in ipairs(Workspace:GetDescendants()) do pcall(FpsTouch, d) end
+        pcall(function() for _, d in ipairs(Workspace:GetDescendants()) do pcall(FpsTouch, d) end end)
         if not R.fpsConn then
             R.fpsConn = Workspace.DescendantAdded:Connect(function(d)
                 if S.fpsBoost and not R.dead then pcall(FpsTouch, d) end
@@ -1735,6 +1758,7 @@ local function FpsApply()
         R.fpsTer = nil
         R.fpsQual = nil
     end
+    R.fpsApplied = on
 end
 local GuiParent = nil
 pcall(function() if typeof(gethui) == "function" then GuiParent = gethui() end end)
@@ -1845,8 +1869,8 @@ local function LoadConfig(silentLoad)
     end)
     SanitizeConfig()
     if ok then
-        if R.guiSyncFns then for _, f in ipairs(R.guiSyncFns) do pcall(f) end end
         S.espBoxStyle = "Corner"
+        if R.guiSyncFns then for _, f in ipairs(R.guiSyncFns) do pcall(f) end end
         if R.osageWindow and R.guiKeyUsed and R.guiKeyUsed ~= S.guiKey and R.buildGuiFn then
             local w = R.osageWindow
             R.osageWindow = nil
@@ -1881,10 +1905,12 @@ local function BuildGui()
     if not OSAGE then return end
     R.guiSyncFns = {}
     local okW, Window = pcall(function()
-        return OSAGE:CreateWindow({ Title = "mvs2", Subtitle = "v29", Config = "mvs2", ToggleKey = S.guiKey })
+        return OSAGE:CreateWindow({ Title = "mvs2", Subtitle = "v30", Config = "mvs2", ToggleKey = S.guiKey })
     end)
     if not okW or not Window then return end
     R.osageWindow = Window
+    R.statusPara = nil
+    R.fpsPara = nil
     local building = true
     local function Tog(sec, title, key, cb)
         local el = sec:Toggle(title, { Default = S[key], Callback = function(v)
@@ -2123,14 +2149,12 @@ local function TriggerStep()
         markFired()
         local hold = 0.025 + math.random() * 0.02
         if kp then
-            pcall(function()
-                kp(Enum.KeyCode.E.Value)
-                task.delay(hold, function() if R.dead then return end pcall(function() if typeof(keyrelease) == "function" then keyrelease(Enum.KeyCode.E.Value) end end) end)
-            end)
+            task.delay(hold, function() pcall(function() if typeof(keyrelease) == "function" then keyrelease(Enum.KeyCode.E.Value) end end) end)
+            pcall(function() kp(Enum.KeyCode.E.Value) end)
         else
             pcall(function()
                 VIM:SendKeyEvent(true, Enum.KeyCode.E, false, game)
-                task.delay(hold, function() if R.dead then return end pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.E, false, game) end) end)
+                task.delay(hold, function() pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.E, false, game) end) end)
             end)
         end
         return
@@ -2170,7 +2194,6 @@ local function TriggerStep()
             end)
             if sent then
                 task.delay(0.03, function()
-                    if R.dead then return end
                     pcall(function() VIM:SendTouchEvent(977001, Enum.UserInputState.End.Value, ap.X, ap.Y) end)
                     pcall(function() VIM:SendTouchEvent(977001, ap.X, ap.Y, Enum.UserInputState.End.Value) end)
                 end)
@@ -2179,7 +2202,7 @@ local function TriggerStep()
         if not sent and VIM then
             pcall(function()
                 VIM:SendMouseButtonEvent(ap.X, ap.Y, 0, true, game, 0)
-                task.delay(0.03, function() if R.dead then return end pcall(function() VIM:SendMouseButtonEvent(ap.X, ap.Y, 0, false, game, 0) end) end)
+                task.delay(0.03, function() pcall(function() VIM:SendMouseButtonEvent(ap.X, ap.Y, 0, false, game, 0) end) end)
             end)
         end
         task.delay(0.02, RestoreTouch)
@@ -2187,7 +2210,7 @@ local function TriggerStep()
     elseif hasPress then
         pcall(function()
             mouse1press()
-            task.delay(0.03, function() if R.dead then return end pcall(mouse1release) end)
+            task.delay(0.03, function() pcall(mouse1release) end)
         end)
     elseif hasClick then
         pcall(mouse1click)
@@ -2195,7 +2218,7 @@ local function TriggerStep()
         local ap = R.aimPoint
         pcall(function()
             VIM:SendMouseButtonEvent(ap.X, ap.Y, 0, true, game, 0)
-            task.delay(0.03, function() if R.dead then return end pcall(function() VIM:SendMouseButtonEvent(ap.X, ap.Y, 0, false, game, 0) end) end)
+            task.delay(0.03, function() pcall(function() VIM:SendMouseButtonEvent(ap.X, ap.Y, 0, false, game, 0) end) end)
         end)
     end
 end
@@ -2225,11 +2248,12 @@ local function PulseTool(tool)
     end)
 end
 local DiedConn = nil
+local HealthConn = nil
 local function BindLocalCharacter(char)
-    R.bindGen = (R.bindGen or 0) + 1
     R.target, R.part, R.pos, R.rawPos = nil, nil, nil, nil
     VisFilterChar = nil
     if DiedConn then pcall(function() DiedConn:Disconnect() end) DiedConn = nil end
+    if HealthConn then pcall(function() HealthConn:Disconnect() end) HealthConn = nil end
     if R.actChildConn then pcall(function() R.actChildConn:Disconnect() end) R.actChildConn = nil end
     ClearPulseConns()
     pcall(function()
@@ -2243,6 +2267,12 @@ local function BindLocalCharacter(char)
         DiedConn = hum.Died:Connect(function()
             R.charDead = true
             R.target, R.part, R.pos, R.rawPos = nil, nil, nil, nil
+        end)
+        HealthConn = hum.HealthChanged:Connect(function(hp)
+            if hp > 0 and R.charDead and CharOf(LocalPlayer) == char then
+                R.charDead = false
+                R.aliveAt = os.clock()
+            end
         end)
     else
         R.charDead = true
@@ -2325,7 +2355,6 @@ task.spawn(function()
     while not R.dead do
         tick = tick + 1
         pcall(UpdateStatus)
-        pcall(function() R.touchUi = UserInputService.TouchEnabled end)
         if R.touchOnly then
             local lt = nil
             pcall(function() lt = UserInputService:GetLastInputType() end)
@@ -2374,8 +2403,10 @@ local function WatchPlayer(p)
         R.teamCache[p] = nil
         R.classTool[p] = nil
         R.className[p] = nil
+        R.classKids[p] = nil
+        R.espFailP[p] = nil
         local eo = R.espObjs[p]
-        if eo then eo.projP, eo.projOn, eo.hpFrac, eo.hpCol, eo.hpColF, eo.infoKey, eo.infoKeyW, eo.boneChar, eo.boneParts, eo.boneList = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil eo.nameKey = false end
+        if eo then eo.projP, eo.projOn, eo.hpCol, eo.hpColF, eo.infoKey, eo.boneChar, eo.boneParts, eo.boneList = nil, nil, nil, nil, nil, nil, nil, nil eo.nameKey = false end
         if R.target == p then R.target, R.part, R.pos, R.rawPos = nil, nil, nil, nil end
     end))
 end
@@ -2395,6 +2426,8 @@ Conn(Players.PlayerRemoving:Connect(function(p)
     R.teamCache[p] = nil
     R.classTool[p] = nil
     R.className[p] = nil
+    R.classKids[p] = nil
+    R.espFailP[p] = nil
     if R.multiCurP == p then R.multiCurP = nil end
     R.playerList = nil
     local t = R.charConns[p]
@@ -2417,6 +2450,18 @@ end))
 local function Unload()
     if R.dead then return end
     R.dead = true
+    if VIM then
+        local ap = R.aimPoint or Vector2.new(0, 0)
+        local ev = Enum.UserInputState.End.Value
+        pcall(function() VIM:SendTouchEvent(977001, ev, ap.X, ap.Y) end)
+        pcall(function() VIM:SendTouchEvent(977001, ap.X, ap.Y, ev) end)
+        pcall(function() VIM:SendTouchEvent(91237, ev, 3, 3) end)
+        pcall(function() VIM:SendTouchEvent(91237, 3, 3, ev) end)
+        pcall(function() VIM:SendMouseButtonEvent(ap.X, ap.Y, 0, false, game, 0) end)
+        pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.E, false, game) end)
+    end
+    if typeof(mouse1release) == "function" then pcall(mouse1release) end
+    if typeof(keyrelease) == "function" then pcall(function() keyrelease(Enum.KeyCode.E.Value) end) end
     if CTL.Key then Env[CTL.Key] = nil end
     S.silent = false
     S.esp = false
@@ -2428,6 +2473,7 @@ local function Unload()
     end
     R.charConns = {}
     if DiedConn then pcall(function() DiedConn:Disconnect() end) DiedConn = nil end
+    if HealthConn then pcall(function() HealthConn:Disconnect() end) HealthConn = nil end
     if R.actChildConn then pcall(function() R.actChildConn:Disconnect() end) R.actChildConn = nil end
     ClearPulseConns()
     for _, c in ipairs(R.conns) do pcall(function() c:Disconnect() end) end
