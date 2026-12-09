@@ -1,4 +1,4 @@
--- knife probe 8: find the live knife state machine and its durations.
+-- knife probe 9: the state machine is held inside function memory. scan there.
 local Players = game:GetService("Players")
 local LP = Players.LocalPlayer
 local out = {}
@@ -24,64 +24,69 @@ local function valStr(v)
     end
 end
 
-local RS = game:GetService("ReplicatedStorage")
-local toolFolder = RS:FindFirstChild("Client") and RS.Client:FindFirstChild("Modules") and RS.Client.Modules:FindFirstChild("Tool")
-
-local targets = {}
-if toolFolder then
-    for _, d in ipairs(toolFolder:GetDescendants()) do
-        if d:IsA("ModuleScript") then table.insert(targets, d) end
+local found = {}
+local function dumpInstance(label, t)
+    if found[t] then return end
+    found[t] = true
+    add("== FOUND at " .. label .. " ==")
+    add("  " .. valStr(t))
+    for k, v in pairs(t) do
+        local tv = typeof(v)
+        if tv == "number" or tv == "string" or tv == "boolean" then
+            add("  ." .. tostring(k) .. " = " .. tostring(v))
+        elseif tv == "table" then
+            add("  ." .. tostring(k) .. " = " .. valStr(v))
+            for k2, v2 in pairs(v) do
+                if typeof(v2) == "number" or typeof(v2) == "string" or typeof(v2) == "boolean" then
+                    add("    ." .. tostring(k) .. "." .. tostring(k2) .. " = " .. tostring(v2))
+                end
+            end
+        elseif tv == "Instance" then
+            add("  ." .. tostring(k) .. " = " .. valStr(v))
+        end
     end
 end
-local tuc = RS:FindFirstChild("Client") and RS.Client:FindFirstChild("Madwork") and RS.Client.Madwork:FindFirstChild("ToolUsageClient")
-if tuc then table.insert(targets, tuc) end
 
-local function dumpDeep(label, v, depth)
-    add(label .. " = " .. valStr(v))
-    if typeof(v) == "table" then
-        for k, v2 in pairs(v) do
-            if typeof(v2) == "number" or typeof(v2) == "string" or typeof(v2) == "boolean" then
-                add("  " .. label .. "." .. tostring(k) .. " = " .. tostring(v2))
-            elseif typeof(v2) == "table" and depth > 0 then
-                dumpDeep(label .. "." .. tostring(k), v2, depth - 1)
+local seenT, seenF = {}, {}
+local function scanValue(label, v, depth)
+    local tv = typeof(v)
+    if tv == "table" then
+        if seenT[v] then return end
+        seenT[v] = true
+        local sd, ir = nil, nil
+        pcall(function() sd = rawget(v, "StateDurations") end)
+        pcall(function() ir = rawget(v, "IsReloading") end)
+        if sd ~= nil then dumpInstance(label .. " (FSM)", v) end
+        if ir ~= nil then dumpInstance(label .. " (Usage)", v) end
+        if depth > 0 then
+            for k, v2 in pairs(v) do
+                scanValue(label .. "." .. tostring(k), v2, depth - 1)
+            end
+        end
+    elseif tv == "function" then
+        if seenF[v] then return end
+        seenF[v] = true
+        if typeof(debug.getupvalues) == "function" then
+            local ups = {}
+            pcall(function() ups = debug.getupvalues(v) end)
+            for i, u in pairs(ups) do
+                scanValue(label .. " up[" .. tostring(i) .. "]", u, 2)
             end
         end
     end
 end
 
-local seen = {}
-local function scan(label, t, depth)
-    if typeof(t) ~= "table" or seen[t] or depth < 0 then return end
-    seen[t] = true
-    local sd = nil
-    pcall(function() sd = rawget(t, "StateDurations") end)
-    if sd ~= nil then
-        add("== FSM-like at " .. label .. " ==")
-        dumpDeep(label .. ".StateDurations", sd, 1)
-        for _, k in ipairs({ "State", "CurrentState", "_state", "Current", "Name" }) do
-            local v = nil
-            pcall(function() v = rawget(t, k) end)
-            if v ~= nil then add("  " .. k .. " = " .. valStr(v)) end
-        end
-    end
-    local ir = nil
-    pcall(function() ir = rawget(t, "IsReloading") end)
-    if ir ~= nil then
-        add("== Usage-like at " .. label .. " IsReloading = " .. tostring(ir))
-    end
-    for k, v in pairs(t) do
-        if typeof(v) == "table" then
-            scan(label .. "." .. tostring(k), v, depth - 1)
-        end
+local RS = game:GetService("ReplicatedStorage")
+local client = RS:FindFirstChild("Client")
+local mods = {}
+if client then
+    for _, d in ipairs(client:GetDescendants()) do
+        if d:IsA("ModuleScript") then table.insert(mods, d) end
     end
 end
-
-for _, m in ipairs(targets) do
+for _, m in ipairs(mods) do
     local okReq, res = pcall(function() return require(m) end)
-    if okReq and typeof(res) == "table" then
-        add("-- module " .. m:GetFullName())
-        scan(m.Name, res, 3)
-    end
+    if okReq then scanValue(m.Name, res, 3) end
 end
 add("== done ==")
 
