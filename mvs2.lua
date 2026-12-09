@@ -35,6 +35,7 @@ local S = {
     silentMouse = true,
     silentRay = true,
     silentCamRay = true,
+    camSafe = true,
     fireGate = true,
     weaponMode = "Auto",
     knifeSpeed = 130,
@@ -1028,12 +1029,12 @@ local function RestoreTouch(full)
             local okE = pcall(function() pm:Enable() end)
             if not okE then R.pmCache = nil end
         end
-        CornerTouch()
+        if not S.camSafe then CornerTouch() end
     end
 end
-
 local function CamFix()
-    if R.dead or R.charDead then return end
+    if S.camSafe or R.dead or R.charDead then return end
+    if R.aliveAt and os.clock() - R.aliveAt < 1.5 then return end
     local c = Cam()
     if not c then return end
     local char = CharOf(LocalPlayer)
@@ -1041,8 +1042,11 @@ local function CamFix()
     local hum = char:FindFirstChildOfClass("Humanoid")
     if not hum then return end
     pcall(function()
-        if c.CameraSubject ~= hum then c.CameraSubject = hum end
-        if c.CameraType ~= Enum.CameraType.Custom then c.CameraType = Enum.CameraType.Custom end
+        if c.CameraSubject ~= hum then
+            c.CameraSubject = hum
+        elseif c.CameraType ~= Enum.CameraType.Custom then
+            c.CameraType = Enum.CameraType.Custom
+        end
     end)
 end
 local function Wrap(fn)
@@ -1109,7 +1113,7 @@ local function InstallHooks()
             local isCam = (not isWs) and (self == R.camObj)
             if not isWs and not isCam then return oldName(self, ...) end
             if isWs and not S.silentRay then return oldName(self, ...) end
-            if isCam and not S.silentCamRay then return oldName(self, ...) end
+            if isCam and (not S.silentCamRay or S.camSafe) then return oldName(self, ...) end
             local method = nil
             if R.hasGnc then
                 local okM, m = pcall(getnamecallmethod)
@@ -1877,7 +1881,7 @@ local function BuildGui()
     if not OSAGE then return end
     R.guiSyncFns = {}
     local okW, Window = pcall(function()
-        return OSAGE:CreateWindow({ Title = "mvs2", Subtitle = "v25", Config = "mvs2", ToggleKey = S.guiKey })
+        return OSAGE:CreateWindow({ Title = "mvs2", Subtitle = "v26", Config = "mvs2", ToggleKey = S.guiKey })
     end)
     if not okW or not Window then return end
     R.osageWindow = Window
@@ -1983,6 +1987,7 @@ local function BuildGui()
     do
         local sec = TabSys:Section("状態")
         R.statusPara = sec:Paragraph("…")
+        Tog(sec, "カメラ安全", "camSafe")
         local secF = TabSys:Section("FPS")
         R.fpsPara = secF:Paragraph("…")
         Tog(secF, "FPSブースト", "fpsBoost", function() FpsApply() end)
@@ -2031,7 +2036,17 @@ end
 local function UpdateStatus()
     local hookOk = R.hookMouse or R.hookRay
     local clsTx = R.myClass == "Knife" and "刀" or R.myClass == "Gun" and "銃" or "素手"
-    local stx = (hookOk and "フック有効" or (typeof(hookmetamethod) == "function" and "フック未確認" or "フック不可")) .. "・" .. clsTx
+    local camTx = "カメラ未確認"
+    pcall(function()
+        local c = Cam()
+        local char = CharOf(LocalPlayer)
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not c then camTx = "カメラ無し"
+        elseif hum and c.CameraSubject == hum then camTx = "カメラ正常"
+        elseif c.CameraSubject == nil then camTx = "カメラ相手なし"
+        else camTx = "カメラ別物" end
+    end)
+    local stx = (hookOk and "フック有効" or (typeof(hookmetamethod) == "function" and "フック未確認" or "フック不可")) .. "・" .. clsTx .. "・" .. camTx
     if R.statusText ~= stx then
         R.statusText = stx
         SetParaText(R.statusPara, stx)
@@ -2226,6 +2241,7 @@ local function BindLocalCharacter(char)
     local hum = HumOf(char)
     if hum then
         R.charDead = hum.Health <= 0
+        if not R.charDead then R.aliveAt = os.clock() end
         DiedConn = hum.Died:Connect(function()
             R.charDead = true
             R.target, R.part, R.pos, R.rawPos = nil, nil, nil, nil
