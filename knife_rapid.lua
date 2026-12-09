@@ -1,23 +1,72 @@
 -- knife rapid (MVS2)
--- presses the game's own throw/stab button from the inside, over and over.
+-- the knife has 1 throw, then a 1.5s reload written in its own settings.
+-- this sets that reload time to 0 and keeps pressing for you.
 -- tap the on-screen button to start / stop. drag it to move it.
 
 local Players = game:GetService("Players")
 local LP = Players.LocalPlayer
+local RS = game:GetService("ReplicatedStorage")
 
-local WORDS = { "knife", "dagger", "blade", "katana", "sword", "kunai", "scythe", "axe", "shank", "shiv" }
-
-local function isKnife(tool)
-    if not tool or not tool:IsA("Tool") then return false end
-    local n = string.lower(tool.Name)
-    for _, w in ipairs(WORDS) do
-        if string.find(n, w, 1, true) then return true end
+-- find the game's tool list (every tool, with its reload settings inside)
+local registry = nil
+local function findRegistry()
+    if registry then return registry end
+    local bc = RS:FindFirstChild("Client") and RS.Client:FindFirstChild("Madwork") and RS.Client.Madwork:FindFirstChild("BackpackClient")
+    if not bc or typeof(debug.getupvalues) ~= "function" then return nil end
+    local mod = nil
+    pcall(function() mod = require(bc) end)
+    if typeof(mod) ~= "table" then return nil end
+    for _, v in pairs(mod) do
+        if typeof(v) == "function" then
+            local ups = {}
+            pcall(function() ups = debug.getupvalues(v) end)
+            for _, u in pairs(ups) do
+                if typeof(u) == "table" then
+                    for _, item in pairs(u) do
+                        if typeof(item) == "table" and rawget(item, "Usage") ~= nil and rawget(item, "Slot") ~= nil then
+                            registry = u
+                            return registry
+                        end
+                    end
+                end
+            end
+        end
     end
-    return false
+    return nil
 end
 
--- find the function the game's own button calls when pressed.
--- it takes "UseToolBegan" / "UseToolEnded" (found by looking inside the button).
+-- remove the reload from every tool that has one, and refill the one in hand
+local function patchTools()
+    local reg = findRegistry()
+    if not reg then return nil end
+    local equipped = nil
+    for _, tool in pairs(reg) do
+        if typeof(tool) == "table" then
+            local usage = rawget(tool, "Usage")
+            if typeof(usage) == "table" then
+                local st = rawget(usage, "Settings")
+                if typeof(st) == "table" then
+                    st.ReloadTime = 0
+                    st.FireTime = 0
+                    st.EquipTime = 0
+                end
+                if rawget(usage, "IsReloading") then
+                    pcall(function() usage:ReloadComplete() end)
+                    pcall(function() usage.IsReloading = false end)
+                end
+                local clip, size = rawget(usage, "Clip"), nil
+                if typeof(st) == "table" then size = st.ClipSize end
+                if typeof(clip) == "number" and typeof(size) == "number" and clip < size then
+                    pcall(function() usage.Clip = size end)
+                end
+            end
+            if rawget(tool, "Equipped") then equipped = tool end
+        end
+    end
+    return equipped
+end
+
+-- find the function the game's own button calls when pressed
 local pressFn = nil
 local function findPressFn()
     if pressFn then return pressFn end
@@ -72,7 +121,6 @@ local function findPressFn()
 end
 
 local on = false
-local dead = false
 
 local gui2 = Instance.new("ScreenGui")
 gui2.Name = "kr" .. tostring(math.random(1000, 9999))
@@ -127,12 +175,11 @@ game:GetService("UserInputService").InputChanged:Connect(function(io)
 end)
 
 task.spawn(function()
-    while not dead do
+    while true do
         if on then
-            local char = LP.Character
-            local tool = char and char:FindFirstChildOfClass("Tool")
-            local fn = isKnife(tool) and findPressFn()
-            if fn then
+            local tool = patchTools()
+            local fn = findPressFn()
+            if tool and fn then
                 pcall(function() fn("UseToolBegan") end)
                 task.wait(0.03)
                 pcall(function() fn("UseToolEnded") end)
