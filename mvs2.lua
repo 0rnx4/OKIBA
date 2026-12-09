@@ -1044,7 +1044,7 @@ local function RestoreTouch(full)
             local okE = pcall(function() pm:Enable() end)
             if not okE then R.pmCache = nil end
         end
-        CornerTouch()
+        if os.clock() - (R.dragAt or 0) > 0.2 then CornerTouch() end
     end
 end
 local function Wrap(fn)
@@ -1884,7 +1884,7 @@ local function BuildGui()
     if not OSAGE then return end
     R.guiSyncFns = {}
     local okW, Window = pcall(function()
-        return OSAGE:CreateWindow({ Title = "mvs2", Subtitle = "v34", Config = "mvs2", ToggleKey = S.guiKey })
+        return OSAGE:CreateWindow({ Title = "mvs2", Subtitle = "v35", Config = "mvs2", ToggleKey = S.guiKey })
     end)
     if not okW or not Window then return end
     R.osageWindow = Window
@@ -2034,7 +2034,14 @@ Conn(UserInputService.InputChanged:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.Touch then
         local d = nil
         pcall(function() d = input.Delta end)
-        if d and (math.abs(d.X) > 0 or math.abs(d.Y) > 0) then R.dragAt = os.clock() end
+        if d and (math.abs(d.X) > 0 or math.abs(d.Y) > 0) then
+            local pos = nil
+            pcall(function() pos = input.Position end)
+            if pos and R.vpW and pos.X > R.vpW * 0.45 then
+                R.dragAt = os.clock()
+                R.winDrag = (R.winDrag or 0) + d.Magnitude
+            end
+        end
     end
 end))
 local function SetParaText(fr, text)
@@ -2201,7 +2208,8 @@ local function TriggerStep()
         end)
         if remote then pcall(function() remote:FireServer() end) end
         local sent = false
-        if VIM then
+        local dragging = os.clock() - (R.dragAt or 0) < 0.2
+        if VIM and not dragging then
             pcall(function()
                 local bs = Enum.UserInputState.Begin.Value
                 VIM:SendTouchEvent(977001, bs, ap.X, ap.Y)
@@ -2220,7 +2228,7 @@ local function TriggerStep()
                 end)
             end
         end
-        if not sent and VIM then
+        if not sent and VIM and not dragging then
             pcall(function()
                 VIM:SendMouseButtonEvent(ap.X, ap.Y, 0, true, game, 0)
                 task.delay(0.03, function() pcall(function() VIM:SendMouseButtonEvent(ap.X, ap.Y, 0, false, game, 0) end) end)
@@ -2338,6 +2346,7 @@ Conn(RunService.RenderStepped:Connect(function(dt)
     if R.espFrame % espEvery == 0 then pcall(RefreshESP) end
     local c = Cam()
     R.camObj = c
+    if c then pcall(function() R.vpW = c.ViewportSize.X end) end
     if c and not R.charDead and not (R.bindAt and os.clock() - R.bindAt < 2) then
         local look = nil
         pcall(function() look = c.CFrame.LookVector end)
@@ -2345,6 +2354,7 @@ Conn(RunService.RenderStepped:Connect(function(dt)
             if R.lastLook then
                 local dotv = math.clamp(R.lastLook:Dot(look), -1, 1)
                 local deg = math.deg(math.acos(dotv))
+                R.winRot = (R.winRot or 0) + deg
                 if deg > 3 and os.clock() - (R.dragAt or 0) > 0.1 and os.clock() - (R.anomAt or 0) > 2 then
                     R.anomAt = os.clock()
                     local firing = IsFiring()
@@ -2355,6 +2365,15 @@ Conn(RunService.RenderStepped:Connect(function(dt)
         end
     else
         R.lastLook = nil
+    end
+    if os.clock() - (R.winT or 0) >= 0.3 then
+        if (R.winDrag or 0) > 40 and (R.winRot or 0) < 1 and not R.charDead and not R.dead and os.clock() - (R.anomAt2 or 0) > 2 then
+            R.anomAt2 = os.clock()
+            Notify("ドラッグしても回らない")
+        end
+        R.winT = os.clock()
+        R.winDrag = 0
+        R.winRot = 0
     end
     FovRing.Visible = S.showFov and S.silent
     if FovRing.Visible then
