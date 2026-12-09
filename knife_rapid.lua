@@ -9,7 +9,9 @@ local LP = Players.LocalPlayer
 local RS = game:GetService("ReplicatedStorage")
 local UIS = game:GetService("UserInputService")
 
--- 1) capture the knife's state machine by watching its state changes
+-- 1) capture the knife's state machines by watching their state changes.
+-- a new one is made for every match / respawn, so keep them all.
+local knifeFSMs = {}
 local knifeFSM = nil
 local function hookFSM()
     local mod = nil
@@ -29,9 +31,10 @@ local function hookFSM()
         local orig = cls[name]
         if typeof(orig) == "function" then
             cls[name] = function(self, ...)
-                if typeof(self) == "table" and not knifeFSM then
+                if typeof(self) == "table" then
                     local states = rawget(self, "_states")
                     if typeof(states) == "table" and states.Throw ~= nil and states.ChargeHold ~= nil then
+                        knifeFSMs[self] = true
                         knifeFSM = self
                     end
                 end
@@ -69,20 +72,21 @@ local function readStateDuration(states, name)
 end
 
 local function patchFSM()
-    if not knifeFSM then return end
-    local states = rawget(knifeFSM, "_states")
-    if typeof(states) == "table" then
-        zeroState(states, "Throw")
-        zeroState(states, "Charge")
-        zeroState(states, "ChargeHold")
-        zeroState(states, "Fire")
-        zeroState(states, "Equip")
-    end
-    -- if it is already inside the wait, end it now
-    local st = rawget(knifeFSM, "State")
-    if st == "Throw" or st == "Charge" or st == "ChargeHold" or st == "Fire" then
-        pcall(function() knifeFSM.Duration = 0 end)
-        pcall(function() knifeFSM.Progress = 1 end)
+    for fsm in pairs(knifeFSMs) do
+        local states = rawget(fsm, "_states")
+        if typeof(states) == "table" then
+            zeroState(states, "Throw")
+            zeroState(states, "Charge")
+            zeroState(states, "ChargeHold")
+            zeroState(states, "Fire")
+            zeroState(states, "Equip")
+        end
+        -- if it is already inside the wait, end it now
+        local st = rawget(fsm, "State")
+        if st == "Throw" or st == "Charge" or st == "ChargeHold" or st == "Fire" then
+            pcall(function() fsm.Duration = 0 end)
+            pcall(function() fsm.Progress = 1 end)
+        end
     end
 end
 
