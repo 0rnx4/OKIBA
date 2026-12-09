@@ -1,4 +1,4 @@
--- knife probe 5: list every action name, and look at who receives the attack action.
+-- knife probe 6: read the exact action name the stab/throw button fires.
 local Players = game:GetService("Players")
 local LP = Players.LocalPlayer
 local out = {}
@@ -24,7 +24,27 @@ local function valStr(v)
     end
 end
 
--- reach the actions table through the stab/throw button, same path as before
+local function dumpFn(label, f)
+    if typeof(f) ~= "function" then add(label .. " is " .. typeof(f)) return end
+    add(label .. " " .. valStr(f))
+    if typeof(getconstants) == "function" then
+        local cs = {}
+        pcall(function() cs = getconstants(f) end)
+        for i, cv in pairs(cs) do
+            if typeof(cv) == "string" or typeof(cv) == "number" or typeof(cv) == "boolean" then
+                add("  const[" .. tostring(i) .. "] " .. typeof(cv) .. " | " .. tostring(cv))
+            end
+        end
+    end
+    if typeof(debug.getupvalues) == "function" then
+        local ups = {}
+        pcall(function() ups = debug.getupvalues(f) end)
+        for i, u in pairs(ups) do
+            add("  up[" .. tostring(i) .. "] " .. valStr(u))
+        end
+    end
+end
+
 local pg = LP:FindFirstChildOfClass("PlayerGui")
 local gui = pg and pg:FindFirstChild("MobileButtonsGUI")
 local btn2 = nil
@@ -40,12 +60,12 @@ if gui then
                     if b and b:IsA("GuiButton") then break end
                 end
                 btn2 = b
+                add("button label: " .. tostring(t))
             end
         end
     end
 end
 
-local registry, triggerFn = nil, nil
 if btn2 and typeof(getconnections) == "function" then
     local ev = nil
     pcall(function() ev = btn2.MouseButton1Click end)
@@ -58,54 +78,11 @@ if btn2 and typeof(getconnections) == "function" then
                 local ups = {}
                 pcall(function() ups = debug.getupvalues(f) end)
                 for _, u in pairs(ups) do
-                    if typeof(u) == "table" and typeof(u.TriggerAction) == "function" then
-                        triggerFn = u.TriggerAction
-                        local tups = {}
-                        pcall(function() tups = debug.getupvalues(triggerFn) end)
-                        for _, tu in pairs(tups) do
-                            if typeof(tu) == "table" and (tu.Primary ~= nil or tu.Use ~= nil) then
-                                registry = tu
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-end
-
-if registry then
-    add("== all actions ==")
-    local names = {}
-    for k in pairs(registry) do table.insert(names, tostring(k)) end
-    table.sort(names)
-    for _, n in ipairs(names) do add("action: " .. n) end
-
-    add("== attack-like actions, inside ==")
-    for _, n in ipairs(names) do
-        local ln = string.lower(n)
-        if string.find(ln, "primary", 1, true) or string.find(ln, "throw", 1, true) or string.find(ln, "second", 1, true)
-            or string.find(ln, "attack", 1, true) or string.find(ln, "fire", 1, true) or string.find(ln, "stab", 1, true) then
-            local v = registry[n]
-            add(n .. " -> " .. valStr(v))
-            if typeof(v) == "table" then
-                for k2, v2 in pairs(v) do
-                    add("  ." .. tostring(k2) .. " = " .. valStr(v2))
-                    if typeof(v2) == "Instance" and v2:IsA("BindableEvent") and typeof(getconnections) == "function" then
-                        local conns = {}
-                        pcall(function() conns = getconnections(v2.Event) end)
-                        for ci, c in ipairs(conns) do
-                            local f = c and c.Function
-                            if f then
-                                add("    recv #" .. ci .. " " .. valStr(f))
-                                if typeof(debug.getupvalues) == "function" then
-                                    local ups = {}
-                                    pcall(function() ups = debug.getupvalues(f) end)
-                                    for i, u in pairs(ups) do
-                                        add("      up[" .. tostring(i) .. "] " .. valStr(u))
-                                    end
-                                end
-                            end
+                    if typeof(u) == "table" and u.GuiButton ~= nil then
+                        for _, key in ipairs({ "OnClick", "OnDown", "OnUp" }) do
+                            local fn = nil
+                            pcall(function() fn = u[key] end)
+                            if typeof(fn) == "function" then dumpFn(key, fn) end
                         end
                     end
                 end
@@ -113,7 +90,7 @@ if registry then
         end
     end
 else
-    add("actions table not found")
+    add("button or getconnections missing")
 end
 
 local text = table.concat(out, "\n")
