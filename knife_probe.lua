@@ -1,4 +1,4 @@
--- knife probe 7 (deep scan): find the code that receives UseTool, and what it holds.
+-- knife probe 8: find the live knife state machine and its durations.
 local Players = game:GetService("Players")
 local LP = Players.LocalPlayer
 local out = {}
@@ -25,61 +25,62 @@ local function valStr(v)
 end
 
 local RS = game:GetService("ReplicatedStorage")
-local client = RS:FindFirstChild("Client")
-add("== modules under Client ==")
-local mods = {}
-if client then
-    for _, d in ipairs(client:GetDescendants()) do
-        if d:IsA("ModuleScript") then
-            table.insert(mods, d)
-            add(d:GetFullName())
+local toolFolder = RS:FindFirstChild("Client") and RS.Client:FindFirstChild("Modules") and RS.Client.Modules:FindFirstChild("Tool")
+
+local targets = {}
+if toolFolder then
+    for _, d in ipairs(toolFolder:GetDescendants()) do
+        if d:IsA("ModuleScript") then table.insert(targets, d) end
+    end
+end
+local tuc = RS:FindFirstChild("Client") and RS.Client:FindFirstChild("Madwork") and RS.Client.Madwork:FindFirstChild("ToolUsageClient")
+if tuc then table.insert(targets, tuc) end
+
+local function dumpDeep(label, v, depth)
+    add(label .. " = " .. valStr(v))
+    if typeof(v) == "table" then
+        for k, v2 in pairs(v) do
+            if typeof(v2) == "number" or typeof(v2) == "string" or typeof(v2) == "boolean" then
+                add("  " .. label .. "." .. tostring(k) .. " = " .. tostring(v2))
+            elseif typeof(v2) == "table" and depth > 0 then
+                dumpDeep(label .. "." .. tostring(k), v2, depth - 1)
+            end
         end
     end
 end
 
-local function scanFn(label, f)
-    if typeof(getconstants) ~= "function" then return end
-    local cs = {}
-    pcall(function() cs = getconstants(f) end)
-    local hit = false
-    for _, cv in pairs(cs) do
-        if typeof(cv) == "string" and (string.find(cv, "UseTool", 1, true) or string.find(cv, "Throw", 1, true) or string.find(cv, "Reload", 1, true)) then
-            hit = true
-        end
-    end
-    if not hit then return end
-    add("== HIT " .. label .. " " .. valStr(f))
-    for i, cv in pairs(cs) do
-        if typeof(cv) == "string" or typeof(cv) == "number" then
-            add("  const[" .. tostring(i) .. "] " .. typeof(cv) .. " | " .. tostring(cv))
-        end
-    end
-    if typeof(debug.getupvalues) == "function" then
-        local ups = {}
-        pcall(function() ups = debug.getupvalues(f) end)
-        for i, u in pairs(ups) do
-            add("  up[" .. tostring(i) .. "] " .. valStr(u))
-        end
-    end
-end
-
-local function scanTable(label, t, depth, seen)
-    if typeof(t) ~= "table" or seen[t] then return end
+local seen = {}
+local function scan(label, t, depth)
+    if typeof(t) ~= "table" or seen[t] or depth < 0 then return end
     seen[t] = true
+    local sd = nil
+    pcall(function() sd = rawget(t, "StateDurations") end)
+    if sd ~= nil then
+        add("== FSM-like at " .. label .. " ==")
+        dumpDeep(label .. ".StateDurations", sd, 1)
+        for _, k in ipairs({ "State", "CurrentState", "_state", "Current", "Name" }) do
+            local v = nil
+            pcall(function() v = rawget(t, k) end)
+            if v ~= nil then add("  " .. k .. " = " .. valStr(v)) end
+        end
+    end
+    local ir = nil
+    pcall(function() ir = rawget(t, "IsReloading") end)
+    if ir ~= nil then
+        add("== Usage-like at " .. label .. " IsReloading = " .. tostring(ir))
+    end
     for k, v in pairs(t) do
-        if typeof(v) == "function" then
-            scanFn(label .. "." .. tostring(k), v)
-        elseif typeof(v) == "table" and depth > 0 then
-            scanTable(label .. "." .. tostring(k), v, depth - 1, seen)
+        if typeof(v) == "table" then
+            scan(label .. "." .. tostring(k), v, depth - 1)
         end
     end
 end
 
-add("== scanning module code (takes a few seconds) ==")
-for _, m in ipairs(mods) do
+for _, m in ipairs(targets) do
     local okReq, res = pcall(function() return require(m) end)
     if okReq and typeof(res) == "table" then
-        scanTable(m:GetFullName(), res, 1, {})
+        add("-- module " .. m:GetFullName())
+        scan(m.Name, res, 3)
     end
 end
 add("== done ==")
