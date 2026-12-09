@@ -1041,34 +1041,6 @@ local function RestoreTouch(full)
         CornerTouch()
     end
 end
-local function CamFix()
-    if R.dead or R.charDead then return end
-    if R.aliveAt and os.clock() - R.aliveAt < 1.5 then return end
-    local c = Cam()
-    if not c then return end
-    local char = CharOf(LocalPlayer)
-    if not char then return end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    if not hum then return end
-    pcall(function()
-        local subj = c.CameraSubject
-        if subj == nil then
-            c.CameraSubject = hum
-        elseif subj == hum then
-            if c.CameraType ~= Enum.CameraType.Custom then c.CameraType = Enum.CameraType.Custom end
-        else
-            local dead = false
-            pcall(function()
-                if not subj.Parent then
-                    dead = true
-                elseif subj:IsA("Humanoid") and subj.Health <= 0 then
-                    if Players:GetPlayerFromCharacter(subj.Parent) == LocalPlayer then dead = true end
-                end
-            end)
-            if dead then c.CameraSubject = hum end
-        end
-    end)
-end
 local function Wrap(fn)
     if typeof(newcclosure) == "function" then
         local ok, r = pcall(newcclosure, fn)
@@ -1905,7 +1877,7 @@ local function BuildGui()
     if not OSAGE then return end
     R.guiSyncFns = {}
     local okW, Window = pcall(function()
-        return OSAGE:CreateWindow({ Title = "mvs2", Subtitle = "v30", Config = "mvs2", ToggleKey = S.guiKey })
+        return OSAGE:CreateWindow({ Title = "mvs2", Subtitle = "v31", Config = "mvs2", ToggleKey = S.guiKey })
     end)
     if not okW or not Window then return end
     R.osageWindow = Window
@@ -2206,7 +2178,6 @@ local function TriggerStep()
             end)
         end
         task.delay(0.02, RestoreTouch)
-        task.delay(0.45, CamFix)
     elseif hasPress then
         pcall(function()
             mouse1press()
@@ -2263,7 +2234,6 @@ local function BindLocalCharacter(char)
     local hum = HumOf(char)
     if hum then
         R.charDead = hum.Health <= 0
-        if not R.charDead then R.aliveAt = os.clock() end
         DiedConn = hum.Died:Connect(function()
             R.charDead = true
             R.target, R.part, R.pos, R.rawPos = nil, nil, nil, nil
@@ -2271,7 +2241,6 @@ local function BindLocalCharacter(char)
         HealthConn = hum.HealthChanged:Connect(function(hp)
             if hp > 0 and R.charDead and CharOf(LocalPlayer) == char then
                 R.charDead = false
-                R.aliveAt = os.clock()
             end
         end)
     else
@@ -2388,7 +2357,6 @@ task.spawn(function()
             R.inputDown = false
         end
         if tick % 3 == 0 then pcall(RefreshClasses) end
-        if tick % 7 == 0 then pcall(CamFix) end
         task.wait(0.15)
     end
 end)
