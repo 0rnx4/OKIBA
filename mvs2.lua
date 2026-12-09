@@ -1877,7 +1877,7 @@ local function BuildGui()
     if not OSAGE then return end
     R.guiSyncFns = {}
     local okW, Window = pcall(function()
-        return OSAGE:CreateWindow({ Title = "mvs2", Subtitle = "v31", Config = "mvs2", ToggleKey = S.guiKey })
+        return OSAGE:CreateWindow({ Title = "mvs2", Subtitle = "v32", Config = "mvs2", ToggleKey = S.guiKey })
     end)
     if not okW or not Window then return end
     R.osageWindow = Window
@@ -2058,6 +2058,39 @@ local function UpdateStatus()
         if hv and R.fpsHud.Text ~= ftx then R.fpsHud.Text = ftx end
     end
 end
+
+local function CamWatch()
+    if R.dead or R.charDead then return end
+    if R.bindAt and os.clock() - R.bindAt < 2 then return end
+    local ok, msg = pcall(function()
+        local c = Cam()
+        if not c then return nil end
+        local char = CharOf(LocalPlayer)
+        if not char then return nil end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if not hum then return nil end
+        local subj = c.CameraSubject
+        if subj == nil then return "カメラ異常: 相手なし" end
+        if subj ~= hum then
+            if subj:IsA("Humanoid") then return "カメラ異常: 相手が他人のキャラ" end
+            return "カメラ異常: 相手がパーツ"
+        end
+        if c.CameraType ~= Enum.CameraType.Custom then return "カメラ異常: 固定された種類" end
+        local root = RootOf(char)
+        if root and (c.CFrame.Position - root.Position).Magnitude > 80 then return "カメラ異常: キャラから遠い" end
+        return nil
+    end)
+    if not ok then return end
+    if msg then
+        if R.camWatchMsg ~= msg or os.clock() - (R.camWatchAt or 0) > 3 then
+            R.camWatchMsg = msg
+            R.camWatchAt = os.clock()
+            Notify(msg)
+        end
+    else
+        R.camWatchMsg = nil
+    end
+end
 local function SpinStep(dt)
     if not S.spinBot or R.charDead then return end
     local char = CharOf(LocalPlayer)
@@ -2221,6 +2254,7 @@ end
 local DiedConn = nil
 local HealthConn = nil
 local function BindLocalCharacter(char)
+    R.bindAt = os.clock()
     R.target, R.part, R.pos, R.rawPos = nil, nil, nil, nil
     VisFilterChar = nil
     if DiedConn then pcall(function() DiedConn:Disconnect() end) DiedConn = nil end
@@ -2357,6 +2391,7 @@ task.spawn(function()
             R.inputDown = false
         end
         if tick % 3 == 0 then pcall(RefreshClasses) end
+        if tick % 2 == 0 then pcall(CamWatch) end
         task.wait(0.15)
     end
 end)
