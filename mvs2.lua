@@ -967,6 +967,11 @@ local function OriginNear(origin)
     if root and (origin - root.Position).Magnitude <= 30 then return true end
     return false
 end
+local function BendNote(kind)
+    local now = os.clock()
+    if now - (R.bendWinT or 0) > 0.5 then R.bendWinT = now R.bendCam = 0 R.bendWs = 0 R.bendTap = 0 end
+    if kind == "cam" then R.bendCam = (R.bendCam or 0) + 1 elseif kind == "ws" then R.bendWs = (R.bendWs or 0) + 1 else R.bendTap = (R.bendTap or 0) + 1 end
+end
 local function RayForwardOk(origin, dir)
     local c = Cam()
     if not c then return true end
@@ -1121,7 +1126,7 @@ local function InstallHooks()
                 local ray = oldName(self, ...)
                 if typeof(ray) == "Ray" then
                     local dir = (BendPos() or R.pos) - ray.Origin
-                    if dir.Magnitude > 0.01 then return Ray.new(ray.Origin, dir.Unit * ray.Direction.Magnitude) end
+                    if dir.Magnitude > 0.01 then BendNote("cam") return Ray.new(ray.Origin, dir.Unit * ray.Direction.Magnitude) end
                 end
                 return ray
             end
@@ -1131,12 +1136,13 @@ local function InstallHooks()
                 if method == "Raycast" and typeof(args[1]) == "Vector3" and typeof(args[2]) == "Vector3" and OriginNear(args[1]) and RayForwardOk(args[1], args[2]) then
                     local len = args[2].Magnitude
                     local dir = (BendPos() or R.pos) - args[1]
-                    if dir.Magnitude > 0 then args[2] = dir.Unit * len end
+                    if dir.Magnitude > 0 then BendNote("ws") args[2] = dir.Unit * len end
                     return oldName(self, table.unpack(args, 1, nargs))
                 elseif method ~= "Raycast" and typeof(args[1]) == "Ray" and OriginNear(args[1].Origin) and RayForwardOk(args[1].Origin, args[1].Direction) then
                     local r = args[1]
                     local dir = (BendPos() or R.pos) - r.Origin
                     if dir.Magnitude > 0 then dir = dir.Unit * r.Direction.Magnitude end
+                    BendNote("ws")
                     args[1] = Ray.new(r.Origin, dir)
                     return oldName(self, table.unpack(args, 1, nargs))
                 end
@@ -1878,7 +1884,7 @@ local function BuildGui()
     if not OSAGE then return end
     R.guiSyncFns = {}
     local okW, Window = pcall(function()
-        return OSAGE:CreateWindow({ Title = "mvs2", Subtitle = "v33", Config = "mvs2", ToggleKey = S.guiKey })
+        return OSAGE:CreateWindow({ Title = "mvs2", Subtitle = "v34", Config = "mvs2", ToggleKey = S.guiKey })
     end)
     if not okW or not Window then return end
     R.osageWindow = Window
@@ -2022,6 +2028,13 @@ Conn(UserInputService.InputEnded:Connect(function(input)
     if R.inputs[input] then
         R.inputs[input] = nil
         if not next(R.inputs) then R.inputDown = false end
+    end
+end))
+Conn(UserInputService.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch then
+        local d = nil
+        pcall(function() d = input.Delta end)
+        if d and (math.abs(d.X) > 0 or math.abs(d.Y) > 0) then R.dragAt = os.clock() end
     end
 end))
 local function SetParaText(fr, text)
@@ -2199,6 +2212,7 @@ local function TriggerStep()
                 VIM:SendTouchEvent(977001, ap.X, ap.Y, bs)
                 sent = true
             end)
+            if sent then BendNote("tap") end
             if sent then
                 task.delay(0.03, function()
                     pcall(function() VIM:SendTouchEvent(977001, Enum.UserInputState.End.Value, ap.X, ap.Y) end)
@@ -2324,6 +2338,24 @@ Conn(RunService.RenderStepped:Connect(function(dt)
     if R.espFrame % espEvery == 0 then pcall(RefreshESP) end
     local c = Cam()
     R.camObj = c
+    if c and not R.charDead and not (R.bindAt and os.clock() - R.bindAt < 2) then
+        local look = nil
+        pcall(function() look = c.CFrame.LookVector end)
+        if look then
+            if R.lastLook then
+                local dotv = math.clamp(R.lastLook:Dot(look), -1, 1)
+                local deg = math.deg(math.acos(dotv))
+                if deg > 3 and os.clock() - (R.dragAt or 0) > 0.1 and os.clock() - (R.anomAt or 0) > 2 then
+                    R.anomAt = os.clock()
+                    local firing = IsFiring()
+                    Notify(string.format("勝手に回転 %d° %s 的%s 曲げカ%d 本%d タ%d", math.floor(deg + 0.5), firing and "発射中" or "静止", R.target and "あり" or "なし", R.bendCam or 0, R.bendWs or 0, R.bendTap or 0))
+                end
+            end
+            R.lastLook = look
+        end
+    else
+        R.lastLook = nil
+    end
     FovRing.Visible = S.showFov and S.silent
     if FovRing.Visible then
         local effFov = S.fov * (R.part and 1.4 or 1)
