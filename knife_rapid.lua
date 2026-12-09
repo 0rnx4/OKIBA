@@ -5,7 +5,7 @@
 local Players = game:GetService("Players")
 local LP = Players.LocalPlayer
 
-local INTERVAL = 0.08 -- seconds between throws (the game has its own limit, extra ones do nothing)
+local BURST = 4 -- throws per frame (the game has its own limit, extra ones do nothing)
 
 local WORDS = { "knife", "dagger", "blade", "katana", "sword", "kunai", "scythe", "axe", "shank", "shiv" }
 
@@ -94,13 +94,15 @@ task.spawn(function()
             local tool = char and char:FindFirstChildOfClass("Tool")
             if isKnife(tool) then
                 local remote = throwRemote(tool)
-                if remote then
-                    pcall(function() remote:FireServer() end)
-                else
-                    pcall(function() tool:Activate() end)
+                for _ = 1, BURST do
+                    if remote then
+                        pcall(function() remote:FireServer() end)
+                    else
+                        pcall(function() tool:Activate() end)
+                    end
                 end
             end
-            task.wait(INTERVAL)
+            task.wait()
         else
             task.wait(0.15)
         end
