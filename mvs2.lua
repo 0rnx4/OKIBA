@@ -1113,7 +1113,7 @@ local function InstallHooks()
             local isCam = (not isWs) and (self == R.camObj)
             if not isWs and not isCam then return oldName(self, ...) end
             if isWs and not S.silentRay then return oldName(self, ...) end
-            if isCam and (not S.silentCamRay or S.camSafe) then return oldName(self, ...) end
+            if isCam and not S.silentCamRay then return oldName(self, ...) end
             local method = nil
             if R.hasGnc then
                 local okM, m = pcall(getnamecallmethod)
@@ -1881,7 +1881,7 @@ local function BuildGui()
     if not OSAGE then return end
     R.guiSyncFns = {}
     local okW, Window = pcall(function()
-        return OSAGE:CreateWindow({ Title = "mvs2", Subtitle = "v26", Config = "mvs2", ToggleKey = S.guiKey })
+        return OSAGE:CreateWindow({ Title = "mvs2", Subtitle = "v27", Config = "mvs2", ToggleKey = S.guiKey })
     end)
     if not okW or not Window then return end
     R.osageWindow = Window
