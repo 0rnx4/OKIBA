@@ -1,11 +1,11 @@
--- knife rapid (MVS2)
--- hold the knife and turn it on: it keeps using the knife on its own.
+-- knife throw rapid (MVS2)
+-- like the video: hold the knife, turn it on, and it keeps throwing.
 -- tap the button to start / stop. drag the button to move it.
 
 local Players = game:GetService("Players")
 local LP = Players.LocalPlayer
 
-local INTERVAL = 0.05 -- seconds between uses (the game has its own limit, extra taps do nothing)
+local INTERVAL = 0.08 -- seconds between throws (the game has its own limit, extra ones do nothing)
 
 local WORDS = { "knife", "dagger", "blade", "katana", "sword", "kunai", "scythe", "axe", "shank", "shiv" }
 
@@ -16,6 +16,19 @@ local function isKnife(tool)
         if string.find(n, w, 1, true) then return true end
     end
     return false
+end
+
+local function throwRemote(tool)
+    local found = nil
+    pcall(function()
+        for _, ch in ipairs(tool:GetDescendants()) do
+            if ch:IsA("RemoteEvent") and string.find(string.lower(ch.Name), "throw", 1, true) then
+                found = ch
+                return
+            end
+        end
+    end)
+    return found
 end
 
 local on = false
@@ -80,7 +93,12 @@ task.spawn(function()
             local char = LP.Character
             local tool = char and char:FindFirstChildOfClass("Tool")
             if isKnife(tool) then
-                pcall(function() tool:Activate() end)
+                local remote = throwRemote(tool)
+                if remote then
+                    pcall(function() remote:FireServer() end)
+                else
+                    pcall(function() tool:Activate() end)
+                end
             end
             task.wait(INTERVAL)
         else
