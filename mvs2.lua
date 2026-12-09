@@ -35,6 +35,7 @@ local S = {
     silentMouse = true,
     silentRay = true,
     silentCamRay = true,
+    mouseBend = false,
     fireGate = true,
     weaponMode = "Auto",
     knifeSpeed = 130,
@@ -1065,7 +1066,7 @@ local function InstallHooks()
             oldIndex = hookmetamethod(game, "__index", Wrap(function(self, key)
                 if self ~= Mouse or R.dead or not S.silent or not S.silentMouse then return oldIndex(self, key) end
                 local isAimKey = (key == "Hit" or key == "Target" or key == "UnitRay")
-                if not isAimKey or not CallerIsGame() or not SilentReady() then
+                if not S.mouseBend or not isAimKey or not CallerIsGame() or not SilentReady() then
                     return oldIndex(self, key)
                 end
                 if key == "Hit" then
@@ -1877,7 +1878,7 @@ local function BuildGui()
     if not OSAGE then return end
     R.guiSyncFns = {}
     local okW, Window = pcall(function()
-        return OSAGE:CreateWindow({ Title = "mvs2", Subtitle = "v32", Config = "mvs2", ToggleKey = S.guiKey })
+        return OSAGE:CreateWindow({ Title = "mvs2", Subtitle = "v33", Config = "mvs2", ToggleKey = S.guiKey })
     end)
     if not okW or not Window then return end
     R.osageWindow = Window
@@ -1927,6 +1928,7 @@ local function BuildGui()
         Tog(sec, "Mouse曲げ", "silentMouse", function(v) if v then InstallHooks() end end)
         Tog(sec, "Raycast曲げ", "silentRay", function(v) if v then InstallHooks() end end)
         Tog(sec, "カメラレイ曲げ", "silentCamRay", function(v) if v then InstallHooks() end end)
+        Tog(sec, "マウス曲げ", "mouseBend", function(v) if v then InstallHooks() end end)
         Tog(sec, "射撃中のみ", "fireGate")
         local sec2 = TabSilent:Section("ターゲット")
         Drop(sec2, "狙う部位", "targetMode", { { "最も近い", "Closest" }, { "頭", "Head" }, { "胴体", "Torso" } })
