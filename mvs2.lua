@@ -341,6 +341,7 @@ local function VelTrack(p, root)
         return raw, e.acc, buf
     end
     local winLen = 0.35
+    if e.resid and e.resid > 1.0 then winLen = (e.resid > 2.0) and 0.14 or 0.2 end
     if e.turnAt and now - e.turnAt < 0.22 then winLen = math.max(0.1, now - e.turnAt + 0.06) end
     local win = now - winLen
     local useW = S.fitRecent and R.loadTier < 2
@@ -942,6 +943,14 @@ local function SilentReady()
     if R.dead or R.charDead or not S.silent then return false end
     if not R.part or not R.pos then return false end
     if not R.posAt or os.clock() - R.posAt > 0.1 then return false end
+    if R.targetPlr and R.part and R.part.Parent then
+        local tc = R.targetChar or CharOf(R.targetPlr)
+        if tc then
+            R.predMemo = nil
+            local np = Predict(R.targetPlr, R.part, tc)
+            if np then R.pos = np R.posAt = os.clock() end
+        end
+    end
     if S.fireGate and not IsFiring() then return false end
     if not BendAllowed() then return false end
     return true
@@ -1019,8 +1028,22 @@ local function RestoreTouch(full)
             local okE = pcall(function() pm:Enable() end)
             if not okE then R.pmCache = nil end
         end
+        CornerTouch()
     end
-    CornerTouch()
+end
+
+local function CamFix()
+    if R.dead or R.charDead then return end
+    local c = Cam()
+    if not c then return end
+    local char = CharOf(LocalPlayer)
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+    pcall(function()
+        if c.CameraSubject ~= hum then c.CameraSubject = hum end
+        if c.CameraType ~= Enum.CameraType.Custom then c.CameraType = Enum.CameraType.Custom end
+    end)
 end
 local function Wrap(fn)
     if typeof(newcclosure) == "function" then
@@ -1854,7 +1877,7 @@ local function BuildGui()
     if not OSAGE then return end
     R.guiSyncFns = {}
     local okW, Window = pcall(function()
-        return OSAGE:CreateWindow({ Title = "mvs2", Subtitle = "v24", Config = "mvs2", ToggleKey = S.guiKey })
+        return OSAGE:CreateWindow({ Title = "mvs2", Subtitle = "v25", Config = "mvs2", ToggleKey = S.guiKey })
     end)
     if not okW or not Window then return end
     R.osageWindow = Window
@@ -2147,6 +2170,7 @@ local function TriggerStep()
             end)
         end
         task.delay(0.02, RestoreTouch)
+        task.delay(0.45, CamFix)
     elseif hasPress then
         pcall(function()
             mouse1press()
@@ -2321,6 +2345,7 @@ task.spawn(function()
             R.inputDown = false
         end
         if tick % 3 == 0 then pcall(RefreshClasses) end
+        if tick % 7 == 0 then pcall(CamFix) end
         task.wait(0.15)
     end
 end)
