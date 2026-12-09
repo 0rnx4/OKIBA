@@ -1,11 +1,13 @@
 -- knife rapid (MVS2)
 -- the knife has 1 throw, then a 1.5s reload written in its own settings.
 -- this sets that reload time to 0 and keeps pressing for you.
--- tap the on-screen button to start / stop. drag it to move it.
+-- phone: tap the button to start / stop. drag it to move it.
+-- the small text under the button shows what is happening inside.
 
 local Players = game:GetService("Players")
 local LP = Players.LocalPlayer
 local RS = game:GetService("ReplicatedStorage")
+local UIS = game:GetService("UserInputService")
 
 -- find the game's tool list (every tool, with its reload settings inside)
 local registry = nil
@@ -35,35 +37,45 @@ local function findRegistry()
     return nil
 end
 
--- remove the reload from every tool that has one, and refill the one in hand
-local function patchTools()
+local function knifeTool()
     local reg = findRegistry()
     if not reg then return nil end
-    local equipped = nil
+    local equipped, knife = nil, nil
     for _, tool in pairs(reg) do
         if typeof(tool) == "table" then
             local usage = rawget(tool, "Usage")
             if typeof(usage) == "table" then
                 local st = rawget(usage, "Settings")
-                if typeof(st) == "table" then
-                    st.ReloadTime = 0
-                    st.FireTime = 0
-                    st.EquipTime = 0
-                end
-                if rawget(usage, "IsReloading") then
-                    pcall(function() usage:ReloadComplete() end)
-                    pcall(function() usage.IsReloading = false end)
-                end
-                local clip, size = rawget(usage, "Clip"), nil
-                if typeof(st) == "table" then size = st.ClipSize end
-                if typeof(clip) == "number" and typeof(size) == "number" and clip < size then
-                    pcall(function() usage.Clip = size end)
-                end
+                if typeof(st) == "table" and st.ClipSize == 1 then knife = tool end
             end
             if rawget(tool, "Equipped") then equipped = tool end
         end
     end
-    return equipped
+    return equipped or knife, knife
+end
+
+-- remove the reload, refill, and end any reload already running
+local function patchTool(tool)
+    if typeof(tool) ~= "table" then return end
+    local usage = rawget(tool, "Usage")
+    if typeof(usage) ~= "table" then return end
+    local st = rawget(usage, "Settings")
+    if typeof(st) == "table" then
+        st.ReloadTime = 0
+        st.FireTime = 0
+        st.EquipTime = 0
+    end
+    if rawget(usage, "IsReloading") then
+        pcall(function() usage:ReloadComplete() end)
+        pcall(function() usage.IsReloading = false end)
+    end
+    local clip = rawget(usage, "Clip")
+    local size = typeof(st) == "table" and st.ClipSize or nil
+    if typeof(clip) == "number" and typeof(size) == "number" and clip < size then
+        local ammo = rawget(usage, "Ammo")
+        pcall(function() usage:SetClipAndAmmo(size, ammo) end)
+        pcall(function() usage.Clip = size end)
+    end
 end
 
 -- find the function the game's own button calls when pressed
@@ -129,57 +141,100 @@ gui2.DisplayOrder = 999
 pcall(function() gui2.Parent = LP:WaitForChild("PlayerGui") end)
 
 local btn = Instance.new("TextButton")
-btn.Size = UDim2.new(0, 92, 0, 44)
-btn.Position = UDim2.new(1, -104, 0.5, -22)
+btn.Size = UDim2.new(0, 110, 0, 48)
+btn.Position = UDim2.new(1, -122, 0.5, -24)
 btn.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
-btn.BackgroundTransparency = 0.25
+btn.BackgroundTransparency = 0.2
 btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-btn.TextSize = 15
+btn.TextSize = 17
 btn.Font = Enum.Font.BuilderSansBold
 btn.Text = "連射 OFF"
+btn.Active = true
 btn.AutoButtonColor = true
 btn.Parent = gui2
 local corner = Instance.new("UICorner")
 corner.CornerRadius = UDim.new(0, 10)
 corner.Parent = btn
 
+local status = Instance.new("TextLabel")
+status.Size = UDim2.new(0, 190, 0, 54)
+status.Position = UDim2.new(1, -202, 0.5, 30)
+status.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+status.BackgroundTransparency = 0.35
+status.TextColor3 = Color3.fromRGB(255, 255, 255)
+status.TextSize = 13
+status.Font = Enum.Font.BuilderSans
+status.TextWrapped = true
+status.TextXAlignment = Enum.TextXAlignment.Left
+status.Text = "…"
+status.Parent = gui2
+local corner2 = Instance.new("UICorner")
+corner2.CornerRadius = UDim.new(0, 8)
+corner2.Parent = status
+
 local function paint()
     btn.Text = on and "連射 ON" or "連射 OFF"
     btn.BackgroundColor3 = on and Color3.fromRGB(120, 30, 30) or Color3.fromRGB(30, 30, 30)
 end
+
+btn.Activated:Connect(function()
+    on = not on
+    paint()
+end)
 
 local dragging, dragStart, btnStart, moved = false, nil, nil, false
 btn.InputBegan:Connect(function(io)
     if io.UserInputType == Enum.UserInputType.Touch or io.UserInputType == Enum.UserInputType.MouseButton1 then
         dragging, moved = true, false
         dragStart, btnStart = io.Position, btn.Position
-        io.Changed:Connect(function()
-            if io.UserInputState == Enum.UserInputState.End then
-                dragging = false
-                if not moved then
-                    on = not on
-                    paint()
-                end
-            end
-        end)
     end
 end)
-game:GetService("UserInputService").InputChanged:Connect(function(io)
+UIS.InputChanged:Connect(function(io)
     if dragging and (io.UserInputType == Enum.UserInputType.Touch or io.UserInputType == Enum.UserInputType.MouseMovement) then
         local d = io.Position - dragStart
-        if math.abs(d.X) > 6 or math.abs(d.Y) > 6 then moved = true end
+        if math.abs(d.X) > 8 or math.abs(d.Y) > 8 then moved = true end
         if moved then
             btn.Position = UDim2.new(btnStart.X.Scale, btnStart.X.Offset + d.X, btnStart.Y.Scale, btnStart.Y.Offset + d.Y)
+            status.Position = UDim2.new(btn.Position.X.Scale, btn.Position.X.Offset - 80, btn.Position.Y.Scale, btn.Position.Y.Offset + 54)
         end
+    end
+end)
+UIS.InputEnded:Connect(function(io)
+    if io.UserInputType == Enum.UserInputType.Touch or io.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging = false
+    end
+end)
+
+-- status line: always shows what the knife's numbers are right now
+task.spawn(function()
+    while true do
+        local tool, knife = knifeTool()
+        local target = knife or tool
+        if not target then
+            status.Text = "道具が見つからない（試合中・ナイフ持ちで）"
+        else
+            local usage = rawget(target, "Usage")
+            local st = typeof(usage) == "table" and rawget(usage, "Settings") or nil
+            if typeof(st) == "table" then
+                status.Text = string.format("リロード %s秒 / 残り %s / リロード中 %s",
+                    tostring(st.ReloadTime), tostring(rawget(usage, "Clip")),
+                    rawget(usage, "IsReloading") and "はい" or "いいえ")
+            else
+                status.Text = "ナイフの設定がまだ出てない"
+            end
+        end
+        task.wait(0.25)
     end
 end)
 
 task.spawn(function()
     while true do
         if on then
-            local tool = patchTools()
+            local tool, knife = knifeTool()
+            patchTool(knife)
+            patchTool(tool)
             local fn = findPressFn()
-            if tool and fn then
+            if fn then
                 pcall(function() fn("UseToolBegan") end)
                 task.wait(0.03)
                 pcall(function() fn("UseToolEnded") end)
