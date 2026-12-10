@@ -36,7 +36,7 @@ if not LocalPlayer then return end
 local Mouse = nil
 pcall(function() Mouse = LocalPlayer:GetMouse() end)
 
-local VERSION = "v23.3"
+local VERSION = "v23.4"
 local CFG_FILE = "settings_cache.json"
 local WINDUI_URL = "https://raw.githubusercontent.com/Footagesus/WindUI/d2c9bac5f96f997418d680d19cb759892542e492/dist/main.lua"
 local TOUCH_ID_CORNER = 91237
@@ -82,7 +82,7 @@ local R = {
 	espFrame = 0, espFailAt = 0, espObjs = {},
 	selfRay = false, hookMouse = false, hookRay = false, hasGnc = false,
 	conns = {}, charConns = {}, pulsedTools = setmetatable({}, { __mode = "k" }), pulsedConns = setmetatable({}, { __mode = "k" }),
-	dtEma = 1 / 60, fpsNow = 60, loadTier = 0, visTtl = 0.1, rayMax = 3, tickId = 0,
+	dtEma = 1 / 60, fpsNow = 60, loadTier = 0, visTtl = 0.1, rayMax = 4, tickId = 0,
 	camObj = Workspace.CurrentCamera, spinAng = 0,
 	guiSyncFns = nil, windWindow = nil, windUI = nil, windErr = nil, guiOpen = false,
 	colWhite = nil, colGreen = nil, actChildConn = nil, actRemConn = nil, overlay = nil,
@@ -668,7 +668,7 @@ local function Visible(p, part, char)
 		RayBudget.n = 0
 	end
 	local e = R.visCache[p]
-	if e and e.part == part and now - e.at < R.visTtl and (part.Position - e.pos).Magnitude < 2.5 then
+	if e and e.part == part and now - e.at < R.visTtl and (part.Position - e.pos).Magnitude < 1.75 then
 		return e.v
 	end
 	if RayBudget.n >= R.rayMax then
@@ -688,11 +688,22 @@ local function Visible(p, part, char)
 	return v
 end
 
+local GuiInsetCache = { v = Vector2.zero, at = 0 }
 local function AimPoint()
 	local c = Cam()
 	if R.touchOnly and c then return Vector2.new(c.ViewportSize.X / 2, c.ViewportSize.Y / 2) end
 	local ok, p = pcall(function() return UserInputService:GetMouseLocation() end)
-	if ok and p then return p end
+	if ok and p then
+		local now = os.clock()
+		if now - GuiInsetCache.at > 1 then
+			GuiInsetCache.at = now
+			pcall(function()
+				local inset = game:GetService("GuiService"):GetGuiInset()
+				if typeof(inset) == "Vector2" then GuiInsetCache.v = inset end
+			end)
+		end
+		return p - GuiInsetCache.v
+	end
 	if c then return Vector2.new(c.ViewportSize.X / 2, c.ViewportSize.Y / 2) end
 	return Vector2.zero
 end
@@ -851,8 +862,9 @@ local function FireAcquire()
 			local bestPart, bestKey = nil, math.huge
 			for _, part in ipairs(PartsFor(p, char)) do
 				local sp, on, d = Project(c, part.Position, aim)
-				if on and sp.Z > 0 and d <= wide and (part.Position - camPos).Magnitude <= S.maxDist then
-					local key = d - (PART_BONUS[part.Name] or 0)
+				local pdist = (part.Position - camPos).Magnitude
+				if on and sp.Z > 0 and d <= wide and pdist <= S.maxDist then
+					local key = d - (PART_BONUS[part.Name] or 0) + pdist * 0.001
 					if key < bestKey then
 						bestKey = key
 						bestPart = part
@@ -902,7 +914,7 @@ local function ScorePlayer(p, c, aim, camPos, fovLim, distLim)
 	if not bestPart then return nil end
 	local wd = (bestPart.Position - camPos).Magnitude
 	if wd > distLim then return nil end
-	local key = bestKey
+	local key = bestKey + wd * 0.001
 	if S.priority == "Distance" then
 		key = wd
 	elseif S.priority == "Health" then
@@ -1022,6 +1034,7 @@ local function IsFiring()
 	return ok2 and r2 == true
 end
 
+local BendPos
 local function BendAllowed()
 	local nowB = os.clock()
 	if AimState.bendAt and nowB - AimState.bendAt < 0.008 then return AimState.bendVal end
@@ -1029,7 +1042,7 @@ local function BendAllowed()
 	if S.maxBend and S.maxBend > 0 and R.pos then
 		local c = Cam()
 		if c then
-			local dir = R.pos - c.CFrame.Position
+			local dir = (BendPos() or R.pos) - c.CFrame.Position
 			if dir.Magnitude > 0.01 then
 				local ang = math.deg(math.acos(math.clamp(c.CFrame.LookVector:Dot(dir.Unit), -1, 1)))
 				if ang > S.maxBend then v = false end
@@ -1040,7 +1053,7 @@ local function BendAllowed()
 	return v
 end
 
-local function BendPos()
+BendPos = function()
 	local p = R.pos
 	if not p then return nil end
 	if R.predVel and R.posAt then
@@ -1412,7 +1425,7 @@ local function BuildESP(p)
 			draws = draws, hidden = true, nameKey = false,
 			boneChar = nil, boneAt = nil, boneParts = nil, boneList = nil,
 			bonePartial = false, headPart = nil, projP = nil, projOn = nil,
-			hpFrac = nil, hpCol = nil, hpColF = nil, geo = nil, geoChar = nil, alphaCur = nil, arrowAng = nil,
+			hpFrac = nil, hpCol = nil, hpColF = nil, geo = nil, geoChar = nil, alphaCur = nil, alphaAt = nil, hpAt = nil, arrowAng = nil,
 			infoD = nil, infoH = nil, infoSH = nil, infoW = nil, skCache = nil,
 		}
 	end)
@@ -1721,7 +1734,7 @@ local function RenderEspPlayer(p, c, refPos, now)
 	end
 
 	local bc = R.bboxCache[p]
-	if not bc or bc.char ~= char or now - bc.at > 0.5 then
+	if not bc or bc.char ~= char or now - bc.at > 0.35 then
 		local okB, cf, size = pcall(function() return char:GetBoundingBox() end)
 		bc = (okB and cf) and { char = char, size = size, off = root.CFrame:ToObjectSpace(cf), at = now } or nil
 		R.bboxCache[p] = bc
@@ -1783,8 +1796,10 @@ local function RenderEspPlayer(p, c, refPos, now)
 	if o.alphaCur == nil then
 		o.alphaCur = alpha
 	else
-		o.alphaCur = o.alphaCur + (alpha - o.alphaCur) * 0.35
+		local adt = math.clamp(now - (o.alphaAt or now), 0.001, 0.1)
+		o.alphaCur = o.alphaCur + (alpha - o.alphaCur) * (1 - math.exp(-adt * 14))
 	end
+	o.alphaAt = now
 	alpha = math.floor(o.alphaCur * 50 + 0.5) / 50
 	if S.espVisCol and visKnown and not visOk then col = DesatCol(col) end
 
@@ -1796,7 +1811,13 @@ local function RenderEspPlayer(p, c, refPos, now)
 	local frac = maxHp > 0 and math.clamp(hpVal / maxHp, 0, 1) or 0
 	if S.espHpSmooth then
 		local pf = o.hpFrac
-		pf = (pf == nil or math.abs(frac - pf) > 0.5) and frac or (pf + (frac - pf) * 0.35)
+		if pf == nil or math.abs(frac - pf) > 0.5 then
+			pf = frac
+		else
+			local hdt = math.clamp(now - (o.hpAt or now), 0.001, 0.1)
+			pf = pf + (frac - pf) * (1 - math.exp(-hdt * 16))
+		end
+		o.hpAt = now
 		o.hpFrac, frac = pf, pf
 	end
 	if o.hpCol == nil or math.abs(frac - (o.hpColF or -1)) > 0.02 then
@@ -2608,15 +2629,16 @@ local function TriggerStep()
 	end
 	if not S.multiFire and dist > S.triggerRange then return end
 
-	markFired()
-	pcall(function() tool:Activate() end)
+	local okAct = pcall(function() tool:Activate() end)
+	if okAct then markFired() end
 
 	if R.touchOnly then
 		local ap = R.aimPoint
 		local remote = FindToolRemote(tool, "shoot")
-		if remote then pcall(function() remote:FireServer() end) end
+		if remote and pcall(function() remote:FireServer() end) then markFired() end
 		if VIM then
 			local sent = pcall(function() VIM:SendTouchEvent(TOUCH_ID_FIRE, Enum.UserInputState.Begin.Value, ap.X, ap.Y) end)
+			if sent then markFired() end
 			if sent then
 				task.delay(0.03, function()
 					if VIM then pcall(function() VIM:SendTouchEvent(TOUCH_ID_FIRE, Enum.UserInputState.End.Value, ap.X, ap.Y) end) end
@@ -2630,13 +2652,16 @@ local function TriggerStep()
 	end
 
 	if typeof(mouse1press) == "function" and typeof(mouse1release) == "function" then
+		markFired()
 		pcall(function()
 			mouse1press()
 			task.delay(0.03, function() pcall(mouse1release) end)
 		end)
 	elseif typeof(mouse1click) == "function" then
+		markFired()
 		pcall(mouse1click)
 	elseif VIM then
+		markFired()
 		VimClick(R.aimPoint)
 	end
 end
@@ -2753,7 +2778,7 @@ Conn(RunService.RenderStepped:Connect(function(dt)
 		end
 		R.loadTier = (R.dtEma > 0.028 and 2) or (R.dtEma > 0.02 and 1) or 0
 		R.visTtl = 0.1 + R.loadTier * 0.05
-		R.rayMax = R.loadTier == 2 and 2 or 3
+		R.rayMax = R.loadTier == 2 and 2 or 4
 		R.aimPoint = AimPoint()
 
 		if S.pingComp then
