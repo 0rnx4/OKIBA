@@ -36,7 +36,7 @@ if not LocalPlayer then return end
 local Mouse = nil
 pcall(function() Mouse = LocalPlayer:GetMouse() end)
 
-local VERSION = "v23.5"
+local VERSION = "v23.6"
 local CFG_FILE = "settings_cache.json"
 local WINDUI_URL = "https://raw.githubusercontent.com/Footagesus/WindUI/d2c9bac5f96f997418d680d19cb759892542e492/dist/main.lua"
 local TOUCH_ID_CORNER = 91237
@@ -69,6 +69,7 @@ local R = {
 	target = nil, part = nil, pos = nil, posAt = nil, rawPos = nil, predVel = nil,
 	targetSince = 0, targetKey = math.huge, holdUntil = 0,
 	warmP = nil, warmTick = nil, multiCurP = nil, multiKeepAt = nil, scanKeepAt = nil,
+	multiShotAt = {}, multiSince = nil, posPart = nil,
 	aimPoint = Vector2.new(0, 0),
 	chanceOk = true, chanceAt = 0,
 	inputs = {}, inputDown = false, inputStamp = 0, touchOnly = false,
@@ -173,6 +174,7 @@ local PLAYER_CACHES = {
 local function ClearPlayerCaches(p)
 	for _, name in ipairs(PLAYER_CACHES) do R[name][p] = nil end
 	if R.jitter then R.jitter[p] = nil end
+	R.multiShotAt[p] = nil
 	local eo = R.espObjs[p]
 	if eo then eo.geo, eo.geoChar, eo.hpFrac, eo.alphaCur, eo.arrowAng = nil, nil, nil, nil, nil end
 end
@@ -804,6 +806,7 @@ end
 local function SetTargetState(p, part, predPos, key)
 	if R.target ~= p then R.targetSince = os.clock() end
 	R.target, R.part = p, part
+	R.posPart = part
 	R.pos = predPos
 	R.posAt = os.clock()
 	R.rawPos = part.Position
@@ -900,7 +903,9 @@ local function ScorePlayer(p, c, aim, camPos, fovLim, distLim)
 		if not ron or rp.Z <= 0 or rdist > fovLim * 1.25 + 90 then return nil end
 	end
 	local bestPart, bestKey = nil, math.huge
-	local farB = (root0 and (root0.Position - camPos).Magnitude > K.FAR_DIST) and K.FAR_BONUS or 0
+	local rootDist = root0 and (root0.Position - camPos).Magnitude or 0
+	local farB = (rootDist > K.FAR_DIST) and K.FAR_BONUS or 0
+	local bonusScale = rootDist > 90 and math.max(90 / rootDist, 0.45) or 1
 	local airP = S.airTorso and IsAirborne(char)
 	for _, part in ipairs(PartsFor(p, char)) do
 		local aimPos = part.Position
@@ -910,7 +915,7 @@ local function ScorePlayer(p, c, aim, camPos, fovLim, distLim)
 		end
 		local sp, on, d = Project(c, aimPos, aim)
 		if on and sp.Z > 0 and d <= fovLim * 1.25 then
-			local key = d - (PART_BONUS[part.Name] or 0)
+			local key = d - (PART_BONUS[part.Name] or 0) * bonusScale
 			if airP and part.Name == "Head" then key = key + 25 end
 			if farB > 0 and IsTorsoPart(part.Name) then
 				key = key - farB
@@ -998,13 +1003,37 @@ local function SelectTarget()
 	if S.multiFire then
 		R.multiKeepAt = now
 		if n == 0 then ClearTarget() R.multiCurP = nil return end
+		-- 撃つまでは今の敵を固定する（予測を温めたまま撃てる）。0.5秒で諦めて次へ
+		if R.multiCurP and R.target == R.multiCurP and R.multiSince
+			and (R.multiShotAt[R.multiCurP] or 0) < R.multiSince
+			and now - R.multiSince < 0.5 then
+			if KeepCurrent(true) then return end
+		end
+		-- 見えている敵の中で、最後に撃ってから一番時間が経った敵を優先（全員に均等に回る）
+		local bestE, bestShot = nil, math.huge
+		for i = 1, math.min(n, 6) do
+			local e = CandBuf[i]
+			if Visible(e.p, e.part, e.char) then
+				local shotAt = R.multiShotAt[e.p] or 0
+				if shotAt < bestShot then bestShot, bestE = shotAt, e end
+			end
+		end
+		if bestE and TryCommitVisible(bestE) then
+			if R.multiCurP ~= bestE.p then R.multiSince = now end
+			R.multiCurP = bestE.p
+			return
+		end
 		local start = 1
 		if R.multiCurP then
 			for i = 1, n do if CandBuf[i].p == R.multiCurP then start = i + 1 break end end
 		end
 		for k = 0, n - 1 do
 			local e = CandBuf[(start - 1 + k) % n + 1]
-			if TryCommitVisible(e) then R.multiCurP = e.p return end
+			if TryCommitVisible(e) then
+				if R.multiCurP ~= e.p then R.multiSince = now end
+				R.multiCurP = e.p
+				return
+			end
 		end
 		ClearTarget()
 		return
@@ -1063,7 +1092,7 @@ end
 BendPos = function()
 	local p = R.pos
 	if not p then return nil end
-	if R.predVel and R.posAt then
+	if R.predVel and R.posAt and R.posPart == R.part and R.predVel.Magnitude < 120 then
 		local dt = os.clock() - R.posAt
 		if dt > 0 and dt < 0.06 then return p + R.predVel * dt end
 	end
@@ -1073,6 +1102,10 @@ end
 local function SilentReady()
 	if R.dead or R.charDead or not S.silent or not R.part or not R.pos then return false end
 	if os.clock() <= ErrState.pause then return false end
+	if S.wallCheck and R.target then
+		local ve = R.visCache[R.target]
+		if ve and ve.part == R.part and not ve.v and os.clock() - ve.at < 0.15 then return false end
+	end
 	if S.fireGate and not IsFiring() then return false end
 	return BendAllowed() and RollChance()
 end
@@ -2657,6 +2690,7 @@ local function TriggerStep()
 	local function markFired()
 		R.lastTrigger = now
 		R.triggerPulse = now
+		if R.target then R.multiShotAt[R.target] = now end
 	end
 
 	if cls == "Knife" and dist > S.stabRange then
