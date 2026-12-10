@@ -1,23 +1,59 @@
--- mvs2_probe v4 : Murderers vs Sheriffs 2 内部構造ダンプ
+-- mvs2_probe v5 : Murderers vs Sheriffs 2 内部構造ダンプ
 -- 読むだけ。ゲーム側の値は一切書き換えない(リモート監視も素通し)。
 -- 使い方: 実行するだけ。自動で全部調べて保存し、監視も始まる。撃つ/投げる等を試したら最新ファイルを送る
 
 local S = {
 	lines = {}, spy = false, busy = false, conns = {}, spyConns = {},
-	hookInstalled = false, started = os.clock(), counts = {}, alive = true,
-	fileName = "mvs2_dump_" .. os.date("%Y%m%d_%H%M%S") .. ".txt",
+	hookInstalled = false, started = os.clock(), alive = true, closed = false,
+	autoRunning = false, spyCount = 0, spyCapped = false, pathCache = {},
+	classProps = {}, yieldAt = 0, lineCapped = false, pathCacheN = 0,
+	fileName = "mvs2_dump_" .. os.date("%Y%m%d_%H%M%S") .. "_" .. tostring(math.floor(os.clock() * 1000) % 100000) .. ".txt",
 }
 local F = {}
 
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local LP = Players.LocalPlayer
+do
+	local t0 = os.clock()
+	while not LP and os.clock() - t0 < 10 do
+		task.wait(0.1)
+		LP = Players.LocalPlayer
+	end
+end
+-- 二重実行ガード: 前の自分を閉じてから始める(監視フックと自動保存の二重化防止)
+local GEN = _G
+do
+	local ok, g = pcall(function() return getgenv() end)
+	if ok and type(g) == "table" then GEN = g end
+	if type(GEN.__mvs2probe_close) == "function" then
+		pcall(GEN.__mvs2probe_close)
+	end
+end
 
 -- ---------- 基本 ----------
+function F.setStatus(t)
+	if S.closed or not S.status then return end
+	pcall(function() S.status.Text = t end)
+end
 function F.add(s)
+	if #S.lines >= 200000 then
+		if not S.lineCapped then
+			S.lineCapped = true
+			S.lines[#S.lines + 1] = "!! 記録上限20万行。以後は省略(保存して送って)"
+		end
+		return
+	end
 	S.lines[#S.lines + 1] = s
-	if #S.lines % 200 == 0 and S.status then
-		S.status.Text = "記録 " .. #S.lines .. " 行"
+	if #S.lines % 200 == 0 then
+		F.setStatus("記録 " .. #S.lines .. " 行")
+	end
+end
+-- 時間予算で譲る(件数基準だと重い処理で固まる)
+function F.maybeYield()
+	if os.clock() >= S.yieldAt then
+		S.yieldAt = os.clock() + 0.008
+		task.wait()
 	end
 end
 function F.sec(t)
@@ -31,19 +67,24 @@ function F.num(n)
 	return string.format("%.9g", n)
 end
 function F.path(inst)
+	local cached = S.pathCache[inst]
+	if cached then return cached end
 	local ok, p = pcall(function() return inst:GetFullName() end)
-	if ok and p then return p end
-	return tostring(inst)
+	local out = (ok and p) or tostring(inst)
+	S.pathCacheN = S.pathCacheN + 1
+	if S.pathCacheN > 2000 then S.pathCache, S.pathCacheN = {}, 0 end
+	S.pathCache[inst] = out
+	return out
 end
 function F.fnInfo(fn)
 	local parts = {}
-	local ok, info = pcall(function() return debug.getinfo(fn, "nSlu") end)
-	if ok and type(info) == "table" then
-		parts[#parts + 1] = "name=" .. tostring(info.name)
-		parts[#parts + 1] = "src=" .. tostring(info.source)
-		parts[#parts + 1] = "line=" .. tostring(info.linedefined) .. "-" .. tostring(info.lastlinedefined)
-		parts[#parts + 1] = "params=" .. tostring(info.nparams) .. (info.isvararg and "+..." or "")
-		parts[#parts + 1] = "upvals=" .. tostring(info.nups)
+	-- Luauにはdebug.getinfoが無い。debug.infoを使う
+	local ok, nm, src, line, nparams, isvararg = pcall(debug.info, fn, "nsla")
+	if ok and src then
+		parts[#parts + 1] = "name=" .. tostring(nm)
+		parts[#parts + 1] = "src=" .. tostring(src)
+		parts[#parts + 1] = "line=" .. tostring(line)
+		parts[#parts + 1] = "params=" .. tostring(nparams) .. (isvararg and "+..." or "")
 	end
 	local ok2, env = pcall(getfenv, fn)
 	if ok2 and type(env) == "table" and rawget(env, "script") then
@@ -93,13 +134,19 @@ function F.val(v, depth, seen)
 		seen = seen or {}
 		if seen[v] then return "{循環}" end
 		seen[v] = true
-		local keys = {}
-		for k in pairs(v) do keys[#keys + 1] = k end
+		local keys, total = {}, 0
+		local okp = pcall(function()
+			for k in pairs(v) do
+				total = total + 1
+				if #keys < 61 then keys[#keys + 1] = k end
+			end
+		end)
+		if not okp then seen[v] = nil return "{読めない}" end
 		table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
 		local parts, n = {}, 0
 		for _, k in ipairs(keys) do
 			n = n + 1
-			if n > 60 then parts[#parts + 1] = "...他" .. (#keys - 60) .. "件" break end
+			if n > 60 then parts[#parts + 1] = "...他" .. (total - 60) .. "件" break end
 			local ks = type(k) == "string" and k or ("[" .. F.val(k, depth + 1, seen) .. "]")
 			local ok, vv = pcall(function() return v[k] end)
 			parts[#parts + 1] = ks .. "=" .. (ok and F.val(vv, depth + 1, seen) or "<読めない>")
@@ -135,7 +182,7 @@ local PROPS = {
 	"ToolTip", "RequiresHandle", "CanBeDropped", "Grip", "Archivable",
 	"Position", "Size", "CFrame", "Anchored", "CanCollide", "CanQuery",
 	"Transparency", "Material", "Color", "AssemblyLinearVelocity",
-	"NetworkOwner", "DisplayName", "TeamColor", "Neutral", "AutoAssignable",
+	"DisplayName", "TeamColor", "Neutral", "AutoAssignable",
 	"AnimationId", "SoundId", "Volume", "Playing", "Looped",
 	"Brightness", "ClockTime", "Gravity", "FallenPartsDestroyHeight",
 	"CharacterUseJumpPower", "LoadStringEnabled", "StreamingEnabled",
@@ -144,22 +191,30 @@ local PROPS = {
 	"AbsolutePosition", "AbsoluteSize", "ZIndex", "Active", "Selectable",
 	"TextColor3", "BackgroundColor3", "BackgroundTransparency",
 	"Font", "TextSize", "Modal", "ResetOnSpawn", "IgnoreGuiInset",
-	"DisplayOrder", "Enabled", "Source", "LinkedSource", "Disabled",
-	"RunContext", "ClassName", "Name", "Parent", "Archivable",
+	"DisplayOrder", "Source", "LinkedSource", "Disabled",
+	"RunContext",
 }
-local PROPSET = {}
-for _, p in ipairs(PROPS) do PROPSET[p] = true end
-
 function F.props(inst, indent, full)
+	-- クラスごとに「存在する項目」を覚える。全項目を毎回試すと数万件で固まる
+	local list = S.classProps[inst.ClassName]
 	local got = {}
-	for _, p in ipairs(PROPS) do
-		if p ~= "Name" and p ~= "ClassName" and p ~= "Parent" then
+	if not list then
+		list = {}
+		for _, p in ipairs(PROPS) do
 			local ok, v = pcall(function() return inst[p] end)
-			if ok and v ~= nil then
-				-- 既定っぽい値は省く(full時は全部)
-				if full or not (v == false or v == "" or v == 0) then
+			if ok then
+				list[#list + 1] = p
+				if v ~= nil and (full or not (v == false or v == "" or v == 0)) then
 					got[#got + 1] = p .. "=" .. F.val(v)
 				end
+			end
+		end
+		S.classProps[inst.ClassName] = list
+	else
+		for _, p in ipairs(list) do
+			local ok, v = pcall(function() return inst[p] end)
+			if ok and v ~= nil and (full or not (v == false or v == "" or v == 0)) then
+				got[#got + 1] = p .. "=" .. F.val(v)
 			end
 		end
 	end
@@ -175,11 +230,12 @@ function F.tree(root, maxNodes, maxDepth, label, skipFn)
 	local stack = { { inst = root, depth = 0 } }
 	local n, truncated = 0, false
 	while #stack > 0 do
+		if S.closed then break end
 		local item = table.remove(stack)
 		local inst, depth = item.inst, item.depth
 		n = n + 1
-		if n > maxNodes then truncated = true break end
-		if n % 400 == 0 then task.wait() end
+		if n > maxNodes then truncated = true n = maxNodes break end
+		F.maybeYield()
 		local indent = string.rep("  ", depth)
 		F.add(indent .. "[" .. inst.ClassName .. "] " .. inst.Name)
 		F.attrs(inst, indent)
@@ -223,10 +279,11 @@ function F.scan(root, classes, label, maxNodes)
 	if not ok then F.add("(読めない)") return end
 	local n = 0
 	for _, inst in ipairs(desc) do
+		if S.closed then break end
 		if classes[inst.ClassName] then
 			n = n + 1
-			if n > (maxNodes or 3000) then F.add("...上限で打ち切り") break end
-			if n % 400 == 0 then task.wait() end
+			if n > (maxNodes or 3000) then F.add("...上限で打ち切り") n = maxNodes or 3000 break end
+			F.maybeYield()
 			F.add("[" .. inst.ClassName .. "] " .. F.path(inst))
 			F.attrs(inst, "")
 			F.props(inst, "", false)
@@ -245,7 +302,8 @@ function F.env()
 	for _, name in ipairs({ "hookmetamethod", "getnamecallmethod", "checkcaller", "getcallingscript",
 		"getconnections", "getgc", "getsenv", "getupvalues", "getconstants", "writefile",
 		"setclipboard", "cloneref", "newcclosure", "gethui", "firetouchinterest" }) do
-		F.add("  " .. name .. " = " .. tostring(type(_G[name]) == "function" or type(getgenv and getgenv()[name]) == "function"))
+		local has = type(GEN[name]) == "function"
+		F.add("  " .. name .. " = " .. tostring(has))
 	end
 	local cam = workspace.CurrentCamera
 	if cam then
@@ -273,7 +331,8 @@ function F.services()
 		local ok, svc = pcall(function() return game:GetService(name) end)
 		if ok and svc then
 			local ok2, desc = pcall(function() return svc:GetDescendants() end)
-			F.add(name .. " 子孫=" .. (ok2 and #desc or "?") .. " 直下=" .. #svc:GetChildren())
+			local ok3, kids = pcall(function() return svc:GetChildren() end)
+			F.add(name .. " 子孫=" .. (ok2 and #desc or "?") .. " 直下=" .. (ok3 and #kids or "?"))
 			F.attrs(svc, "")
 			F.props(svc, "", false)
 		else
@@ -281,7 +340,8 @@ function F.services()
 		end
 	end
 	local ok, desc = pcall(function() return workspace:GetDescendants() end)
-	F.add("Workspace 子孫=" .. (ok and #desc or "?") .. " 直下=" .. #workspace:GetChildren())
+	local okw, wkids = pcall(function() return workspace:GetChildren() end)
+	F.add("Workspace 子孫=" .. (ok and #desc or "?") .. " 直下=" .. (okw and #wkids or "?"))
 	F.props(workspace, "", true)
 end
 
@@ -304,7 +364,11 @@ function F.players()
 				F.add(" Humanoid State=" .. tostring(hum:GetState())
 					.. " Health=" .. F.num(hum.Health) .. "/" .. F.num(hum.MaxHealth)
 					.. " Floor=" .. tostring(hum.FloorMaterial))
-				local ok, tracks = pcall(function() return hum:GetPlayingAnimationTracks() end)
+				local animator = hum:FindFirstChildOfClass("Animator")
+				local ok, tracks = pcall(function()
+					if animator then return animator:GetPlayingAnimationTracks() end
+					return hum:GetPlayingAnimationTracks()
+				end)
 				if ok and tracks then
 					for _, tr in ipairs(tracks) do
 						F.add("  Anim " .. tostring(tr.Animation and tr.Animation.AnimationId)
@@ -347,8 +411,9 @@ function F.remotes()
 						F.add(F.path(inst) .. " 接続" .. #conns .. "件")
 						for _, c in ipairs(conns) do
 							local ok3, fn = pcall(function() return c.Function end)
+							local okE, en = pcall(function() return c.Enabled end)
 							F.add("  " .. (ok3 and fn and F.fnInfo(fn) or "関数不明")
-								.. " 有効=" .. tostring(pcall(function() return c.Enabled end) and c.Enabled))
+								.. " 有効=" .. tostring(okE and en or "?"))
 							local src = "不明"
 							if ok3 and fn then
 								local ok4, info = pcall(debug.info, fn, "s")
@@ -390,6 +455,7 @@ function F.fullDump()
 	if S.busy then return end
 	S.busy = true
 	task.spawn(function()
+		local okAll, errAll = pcall(function()
 		local t0 = os.clock()
 		F.add("")
 		F.add("######## 全ダンプ開始 " .. os.date("%H:%M:%S") .. " ########")
@@ -414,38 +480,48 @@ function F.fullDump()
 			F.interesting, F.remotes, F.players,
 		}
 		for i, step in ipairs(steps) do
+			if S.closed then break end
 			local ok, err = pcall(step)
 			if not ok then F.add("!! 手順" .. i .. "失敗: " .. tostring(err)) end
-			if S.status then S.status.Text = "ダンプ中 " .. i .. "/" .. #steps end
+			F.setStatus("ダンプ中 " .. i .. "/" .. #steps)
 			task.wait()
 		end
 		F.add("######## 全ダンプ完了 " .. #S.lines .. "行 / " .. F.num(os.clock() - t0) .. "秒 ########")
-		if S.status then S.status.Text = "完了 " .. #S.lines .. "行 → 保存押して" end
+		F.setStatus("完了 " .. #S.lines .. "行 → 保存押して")
+		end)
+		if not okAll then F.add("!! 全ダンプ異常終了: " .. tostring(errAll)) end
 		S.busy = false
 	end)
 end
 
 -- ---------- モジュール解析(任意・別ボタン) ----------
-function F.dumpTableKeys(label, tbl, depth)
-	F.add(label .. " = " .. F.val(tbl, 4 - (depth or 2)))
-end
 function F.modules()
 	if S.busy then return end
 	S.busy = true
 	task.spawn(function()
+		local okAll, errAll = pcall(function()
 		F.sec("モジュール解析(require結果の中身)")
 		F.add("※未読込モジュールはrequireで実行される。壊れたら再参加で戻る")
 		local roots = { RS, game:GetService("ReplicatedFirst"), game:GetService("StarterPlayer") }
-		local n, okN = 0, 0
+		local n, okN, capped = 0, 0, false
 		for _, root in ipairs(roots) do
+			if capped or S.closed then break end
 			local ok, desc = pcall(function() return root:GetDescendants() end)
 			if ok then
 				for _, inst in ipairs(desc) do
 					if inst:IsA("ModuleScript") then
 						n = n + 1
-						if n > 400 then F.add("...400件で打ち切り") break end
-						if n % 20 == 0 then task.wait() end
-						local ok2, res = pcall(require, inst)
+						if n > 400 then F.add("...400件で打ち切り") capped = true break end
+						F.maybeYield()
+						-- requireが止まっても全体が固まらないよう別スレッド+3秒上限
+						local done, ok2, res = false, false, nil
+						task.spawn(function()
+							ok2, res = pcall(require, inst)
+							done = true
+						end)
+						local tw = os.clock()
+						while not done and os.clock() - tw < 3 do task.wait(0.05) end
+						if not done then ok2, res = false, "3秒で戻らず打ち切り(裏で続く可能性あり)" end
 						if ok2 then
 							okN = okN + 1
 							F.add("■ " .. F.path(inst) .. " → " .. typeof(res))
@@ -492,7 +568,9 @@ function F.modules()
 				end
 			end
 		end
-		if S.status then S.status.Text = "モジュール完了 → 保存押して" end
+		F.setStatus("モジュール完了 → 保存押して")
+		end)
+		if not okAll then F.add("!! モジュール解析異常終了: " .. tostring(errAll)) end
 		S.busy = false
 	end)
 end
@@ -512,11 +590,12 @@ function F.gc()
 	if S.busy then return end
 	if type(getgc) ~= "function" then
 		F.add("getgcが無い環境。GC解析不可")
-		if S.status then S.status.Text = "getgc無し" end
+		F.setStatus("getgc無し")
 		return
 	end
 	S.busy = true
 	task.spawn(function()
+		local okAll, errAll = pcall(function()
 		F.sec("GC解析(キーワード一致の関数/テーブル)")
 		local ok, all = pcall(getgc, true)
 		if not ok or type(all) ~= "table" then
@@ -524,22 +603,22 @@ function F.gc()
 		end
 		if not ok or type(all) ~= "table" then
 			F.add("getgc失敗: " .. tostring(all))
-			S.busy = false
 			return
 		end
 		F.add("GC総数=" .. #all)
 		local hits, scanned = 0, 0
 		for _, obj in ipairs(all) do
 			scanned = scanned + 1
-			if scanned % 5000 == 0 then
-				task.wait()
-				if S.status then S.status.Text = "GC " .. scanned .. "/" .. #all end
+			if S.closed then break end
+			if scanned % 2000 == 0 then
+				F.maybeYield()
+				F.setStatus("GC " .. scanned .. "/" .. #all)
 			end
 			if hits >= 500 then F.add("...500件で打ち切り") break end
 			if type(obj) == "function" then
-				local ok2, info = pcall(function() return debug.getinfo(obj, "nS") end)
-				if ok2 and type(info) == "table" then
-					local kw = F.hitKeyword(info.name or "") or F.hitKeyword(info.source or "")
+				local ok2, nm, src = pcall(debug.info, obj, "ns")
+				if ok2 then
+					local kw = F.hitKeyword(nm or "") or F.hitKeyword(src or "")
 					if kw then
 						hits = hits + 1
 						F.add("■関数[" .. kw .. "] " .. F.fnInfo(obj))
@@ -571,8 +650,10 @@ function F.gc()
 				end
 			elseif type(obj) == "table" then
 				local ok2, keys = pcall(function()
-					local ks = {}
+					local ks, seen2 = {}, 0
 					for k in pairs(obj) do
+						seen2 = seen2 + 1
+						if seen2 > 300 then break end
 						if type(k) == "string" and F.hitKeyword(k) then ks[#ks + 1] = k end
 						if #ks >= 12 then break end
 					end
@@ -586,13 +667,23 @@ function F.gc()
 			end
 		end
 		F.add("-- GC走査 " .. scanned .. "件 / 一致 " .. hits .. "件")
-		if S.status then S.status.Text = "GC完了 → 保存押して" end
+		F.setStatus("GC完了 → 保存押して")
+		end)
+		if not okAll then F.add("!! GC解析異常終了: " .. tostring(errAll)) end
 		S.busy = false
 	end)
 end
 
 -- ---------- リモート監視 ----------
 function F.spyLog(dir, inst, method, ...)
+	S.spyCount = S.spyCount + 1
+	if S.spyCount > 4000 then
+		if not S.spyCapped then
+			S.spyCapped = true
+			F.add("!! 監視記録4000件で打ち切り。以後は記録しない(保存して送って)")
+		end
+		return
+	end
 	local args = { ... }
 	local p = {}
 	for i = 1, select("#", ...) do
@@ -608,20 +699,28 @@ function F.spyLog(dir, inst, method, ...)
 end
 function F.setSpy(on)
 	S.spy = on
+	if on then S.spyCount, S.spyCapped = 0, false end
 	if on and not S.hookInstalled then
 		if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" then
 			local old
 			local wrap = function(self, ...)
-				local method = getnamecallmethod()
-				if S.spy and (method == "FireServer" or method == "InvokeServer"
+				local okM, method = pcall(getnamecallmethod)
+				if okM and S.spy and (method == "FireServer" or method == "InvokeServer"
 					or method == "Fire" or method == "Invoke") then
-					local mine = false
-					if type(checkcaller) == "function" then
-						local ok, c = pcall(checkcaller)
-						mine = ok and c
-					end
-					if not mine then
-						pcall(F.spyLog, "送信", self, method, ...)
+					local cls = ""
+					pcall(function() cls = self.ClassName end)
+					local isRemote = cls == "RemoteEvent" or cls == "RemoteFunction"
+						or cls == "UnreliableRemoteEvent"
+					local isBindable = cls == "BindableEvent" or cls == "BindableFunction"
+					if isRemote or isBindable then
+						local mine = false
+						if type(checkcaller) == "function" then
+							local ok, c = pcall(checkcaller)
+							mine = ok and c
+						end
+						if not mine then
+							pcall(F.spyLog, "送信", self, method, ...)
+						end
 					end
 				end
 				return old(self, ...)
@@ -653,75 +752,90 @@ function F.setSpy(on)
 				if ok and conn then S.spyConns[#S.spyConns + 1] = conn end
 			end
 		end
-		local ok, desc = pcall(function() return RS:GetDescendants() end)
-		if ok then for _, inst in ipairs(desc) do watch(inst) end end
-		local ok2, conn2 = pcall(function()
-			return RS.DescendantAdded:Connect(watch)
-		end)
-		if ok2 and conn2 then S.spyConns[#S.spyConns + 1] = conn2 end
+		for _, root in ipairs({ RS, workspace }) do
+			local ok, desc = pcall(function() return root:GetDescendants() end)
+			if ok then for _, inst in ipairs(desc) do watch(inst) end end
+			local ok2, conn2 = pcall(function()
+				return root.DescendantAdded:Connect(watch)
+			end)
+			if ok2 and conn2 then S.spyConns[#S.spyConns + 1] = conn2 end
+		end
 		F.add("リモート監視ON(受信接続 " .. #S.spyConns .. "件)。撃つ/投げる/リロード等を試して")
 	else
 		F.add("リモート監視OFF")
 	end
-	if S.spyBtn then
-		S.spyBtn.Text = on and "監視: ON" or "リモート監視"
+	if S.spyBtn and not S.closed then
+		pcall(function() S.spyBtn.Text = on and "監視: ON" or "リモート監視" end)
 	end
 end
 
 -- ---------- 保存/コピー ----------
 function F.save(quiet)
+	if not quiet then F.add("保存: " .. S.fileName .. " " .. os.date("%H:%M:%S")) end
 	local text = table.concat(S.lines, "\n")
-	local fname = S.fileName
 	if type(writefile) == "function" then
-		local ok, err = pcall(writefile, fname, text)
+		local ok, err = pcall(writefile, S.fileName, text)
 		if ok then
 			if not quiet then
-				if S.status then S.status.Text = "保存OK(Delta/workspace): " .. fname .. " (" .. #text .. "字)" end
-				F.add("保存OK: " .. fname)
+				F.setStatus("保存OK(Delta/workspace): " .. S.fileName .. " (" .. #text .. "字)")
 			end
-			return
+			return true
 		end
-		F.add("保存失敗: " .. tostring(err))
+		if not quiet then F.add("保存失敗: " .. tostring(err)) end
 	end
+	if quiet then return false end -- 自動保存でコピーを上書きしない
 	if type(setclipboard) == "function" then
 		pcall(setclipboard, text)
-		if S.status then S.status.Text = "ファイル不可→コピーした" end
+		F.setStatus("ファイル不可→コピーした")
 	else
-		if S.status then S.status.Text = "保存もコピーも不可な環境" end
+		F.setStatus("保存もコピーも不可な環境")
 	end
+	return false
 end
 function F.copy()
 	local text = table.concat(S.lines, "\n")
 	if type(setclipboard) == "function" then
 		local ok = pcall(setclipboard, text)
-		if S.status then S.status.Text = ok and ("コピーOK " .. #text .. "字") or "コピー失敗" end
+		F.setStatus(ok and ("コピーOK " .. #text .. "字") or "コピー失敗")
 	else
-		if S.status then S.status.Text = "setclipboard無し" end
+		F.setStatus("setclipboard無し")
 	end
 end
 
 function F.auto()
-	if S.busy then return end
+	if S.autoRunning or S.closed then return end
+	S.autoRunning = true
 	task.spawn(function()
-		local function waitIdle()
-			local t0 = os.clock()
-			while S.busy and os.clock() - t0 < 900 do task.wait(0.25) end
+		local okAll, errAll = pcall(function()
+			local function waitIdle()
+				local t0 = os.clock()
+				while S.busy and not S.closed and os.clock() - t0 < 900 do task.wait(0.25) end
+				return not S.busy and not S.closed
+			end
+			F.add("######## 全部自動 開始 " .. os.date("%H:%M:%S") .. " ########")
+			F.setStatus("自動実行中…終わるまで待って")
+			F.fullDump()
+			if not waitIdle() then error("全ダンプが終わらない/閉じた") end
+			F.modules()
+			if not waitIdle() then error("モジュール解析が終わらない/閉じた") end
+			F.gc()
+			if not waitIdle() then error("GC解析が終わらない/閉じた") end
+			F.add("######## 全部自動: ダンプ/モジュール/GC完了。保存する ########")
+			F.save()
+			F.setSpy(true)
+			F.add("######## 全部自動 完了。監視ONのまま撃つ/投げる/リロード/武器切替して、最後に保存を押して ########")
+			F.setStatus("自動完了・保存済み。監視ON→撃つ/投げる/リロード→最新ファイルを送って")
+			while S.alive and not S.closed do
+				task.wait(20)
+				if not S.alive or S.closed then break end
+				if not S.busy then F.save(true) end
+			end
+		end)
+		if not okAll and not S.closed then
+			F.add("!! 全部自動 異常終了: " .. tostring(errAll))
+			F.setStatus("自動失敗: " .. tostring(errAll))
 		end
-		F.add("######## 全部自動 開始 " .. os.date("%H:%M:%S") .. " ########")
-		if S.status then S.status.Text = "自動実行中…終わるまで待って" end
-		F.fullDump() waitIdle()
-		F.modules() waitIdle()
-		F.gc() waitIdle()
-		F.add("######## 全部自動: ダンプ/モジュール/GC完了。保存する ########")
-		F.save()
-		F.setSpy(true)
-		F.add("######## 全部自動 完了。監視ONのまま撃つ/投げる/リロード/武器切替して、最後に保存を押して ########")
-		if S.status then S.status.Text = "自動完了・保存済み。監視ON→撃つ/投げる/リロード→最新ファイルを送って" end
-		for _ = 1, 90 do
-			task.wait(20)
-			if not S.alive then break end
-			if not S.busy then F.save(true) end
-		end
+		S.autoRunning = false
 	end)
 end
 
@@ -771,7 +885,7 @@ local defs = {
 	{ "リモート監視", function() F.setSpy(not S.spy) end },
 	{ "モジュール", F.modules },
 	{ "GC解析", F.gc },
-	{ "保存", F.save },
+	{ "保存", function() F.save() end },
 	{ "コピー", F.copy },
 }
 for i, d in ipairs(defs) do
@@ -795,7 +909,7 @@ for i, d in ipairs(defs) do
 		local ok, err = pcall(d[2])
 		if not ok then
 			F.add("!!ボタン失敗: " .. tostring(err))
-			S.status.Text = "失敗: " .. tostring(err)
+			F.setStatus("失敗: " .. tostring(err))
 		end
 	end)
 end
@@ -809,43 +923,49 @@ close.TextColor3 = Color3.fromRGB(255, 255, 255)
 close.Font = Enum.Font.BuilderSansBold
 close.TextSize = 18
 close.Parent = frame
-close.Activated:Connect(function()
+local function closeProbe()
+	if S.closed then return end
+	S.closed = true
 	S.alive = false
-	F.setSpy(false)
-	gui:Destroy()
-end)
+	pcall(function() F.setSpy(false) end)
+	for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
+	S.conns = {}
+	pcall(function() if GEN.__mvs2probe_close == closeProbe then GEN.__mvs2probe_close = nil end end)
+	pcall(function() gui:Destroy() end)
+end
+pcall(function() GEN.__mvs2probe_close = closeProbe end)
+close.Activated:Connect(closeProbe)
 
 -- ドラッグ(タッチ/マウス両対応)
-local dragging, dragStart, frameStart = false, nil, nil
-title.InputBegan:Connect(function(input)
+local dragging, dragStart, frameStart, dragInput = false, nil, nil, nil
+S.conns[#S.conns + 1] = title.InputBegan:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.Touch
 		or input.UserInputType == Enum.UserInputType.MouseButton1 then
 		dragging = true
+		dragInput = input
 		dragStart = input.Position
 		frameStart = frame.Position
 	end
 end)
-game:GetService("UserInputService").InputChanged:Connect(function(input)
-	if dragging and (input.UserInputType == Enum.UserInputType.Touch
+S.conns[#S.conns + 1] = game:GetService("UserInputService").InputChanged:Connect(function(input)
+	if dragging and not S.closed and (input == dragInput
 		or input.UserInputType == Enum.UserInputType.MouseMovement) then
 		local delta = input.Position - dragStart
 		frame.Position = UDim2.new(frameStart.X.Scale, frameStart.X.Offset + delta.X,
 			frameStart.Y.Scale, frameStart.Y.Offset + delta.Y)
 	end
 end)
-game:GetService("UserInputService").InputEnded:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.Touch
-		or input.UserInputType == Enum.UserInputType.MouseButton1 then
+S.conns[#S.conns + 1] = game:GetService("UserInputService").InputEnded:Connect(function(input)
+	if input == dragInput then
 		dragging = false
+		dragInput = nil
 	end
 end)
 title.Active = true
 
-F.add("mvs2_probe v4 起動 " .. os.date("%Y-%m-%d %H:%M:%S"))
+F.add("mvs2_probe v5 起動 " .. os.date("%Y-%m-%d %H:%M:%S"))
 if game.PlaceId ~= 13429790955 then
 	F.add("注意: PlaceId=" .. game.PlaceId .. " (本家は13429790955。サブプレイスかも)")
 end
-pcall(F.env)
-pcall(F.remotes)
-S.status.Text = "自動で調べてる…終わるまで待って"
+F.setStatus("自動で調べてる…終わるまで待って")
 F.auto()
