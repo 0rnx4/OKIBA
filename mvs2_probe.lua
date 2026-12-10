@@ -1,10 +1,11 @@
--- mvs2_probe v3 : Murderers vs Sheriffs 2 内部構造ダンプ
+-- mvs2_probe v4 : Murderers vs Sheriffs 2 内部構造ダンプ
 -- 読むだけ。ゲーム側の値は一切書き換えない(リモート監視も素通し)。
--- 使い方: 実行 → 全ダンプ → 撃つ/投げる等を試す → 保存 → 出たファイルを送る
+-- 使い方: 実行するだけ。自動で全部調べて保存し、監視も始まる。撃つ/投げる等を試したら最新ファイルを送る
 
 local S = {
 	lines = {}, spy = false, busy = false, conns = {}, spyConns = {},
-	hookInstalled = false, started = os.clock(), counts = {},
+	hookInstalled = false, started = os.clock(), counts = {}, alive = true,
+	fileName = "mvs2_dump_" .. os.date("%Y%m%d_%H%M%S") .. ".txt",
 }
 local F = {}
 
@@ -668,14 +669,16 @@ function F.setSpy(on)
 end
 
 -- ---------- 保存/コピー ----------
-function F.save()
+function F.save(quiet)
 	local text = table.concat(S.lines, "\n")
-	local fname = "mvs2_dump_" .. os.date("%Y%m%d_%H%M%S") .. ".txt"
+	local fname = S.fileName
 	if type(writefile) == "function" then
 		local ok, err = pcall(writefile, fname, text)
 		if ok then
-			if S.status then S.status.Text = "保存OK(Delta/workspace): " .. fname .. " (" .. #text .. "字)" end
-			F.add("保存OK: " .. fname)
+			if not quiet then
+				if S.status then S.status.Text = "保存OK(Delta/workspace): " .. fname .. " (" .. #text .. "字)" end
+				F.add("保存OK: " .. fname)
+			end
 			return
 		end
 		F.add("保存失敗: " .. tostring(err))
@@ -713,7 +716,12 @@ function F.auto()
 		F.save()
 		F.setSpy(true)
 		F.add("######## 全部自動 完了。監視ONのまま撃つ/投げる/リロード/武器切替して、最後に保存を押して ########")
-		if S.status then S.status.Text = "自動完了・保存済み。監視ON→撃つ/投げる/リロード→保存" end
+		if S.status then S.status.Text = "自動完了・保存済み。監視ON→撃つ/投げる/リロード→最新ファイルを送って" end
+		for _ = 1, 90 do
+			task.wait(20)
+			if not S.alive then break end
+			if not S.busy then F.save(true) end
+		end
 	end)
 end
 
@@ -750,7 +758,7 @@ S.status = Instance.new("TextLabel")
 S.status.Size = UDim2.new(1, -16, 0, 34)
 S.status.Position = UDim2.fromOffset(8, 30)
 S.status.BackgroundTransparency = 1
-S.status.Text = "「全部自動」を1回押すだけ。終わったら撃つ/投げる→保存"
+S.status.Text = "自動で調べてる…終わるまで待って"
 S.status.TextColor3 = Color3.fromRGB(180, 190, 210)
 S.status.Font = Enum.Font.BuilderSans
 S.status.TextSize = 12
@@ -802,6 +810,7 @@ close.Font = Enum.Font.BuilderSansBold
 close.TextSize = 18
 close.Parent = frame
 close.Activated:Connect(function()
+	S.alive = false
 	F.setSpy(false)
 	gui:Destroy()
 end)
@@ -832,10 +841,11 @@ game:GetService("UserInputService").InputEnded:Connect(function(input)
 end)
 title.Active = true
 
-F.add("mvs2_probe v3 起動 " .. os.date("%Y-%m-%d %H:%M:%S"))
+F.add("mvs2_probe v4 起動 " .. os.date("%Y-%m-%d %H:%M:%S"))
 if game.PlaceId ~= 13429790955 then
 	F.add("注意: PlaceId=" .. game.PlaceId .. " (本家は13429790955。サブプレイスかも)")
 end
 pcall(F.env)
 pcall(F.remotes)
-S.status.Text = "準備OK。全ダンプ押して"
+S.status.Text = "自動で調べてる…終わるまで待って"
+F.auto()
