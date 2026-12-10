@@ -1,4 +1,4 @@
--- mvs2_probe v1 : Murderers vs Sheriffs 2 内部構造ダンプ
+-- mvs2_probe v2 : Murderers vs Sheriffs 2 内部構造ダンプ
 -- 読むだけ。ゲーム側の値は一切書き換えない(リモート監視も素通し)。
 -- 使い方: 実行 → 全ダンプ → 撃つ/投げる等を試す → 保存 → 出たファイルを送る
 
@@ -168,7 +168,7 @@ function F.props(inst, indent, full)
 end
 
 -- ツリー全表示(反復・件数制限・定期yieldで固まらない)
-function F.tree(root, maxNodes, maxDepth, label)
+function F.tree(root, maxNodes, maxDepth, label, skipFn)
 	F.sec(label or F.path(root))
 	if not root then F.add("(なし)") return 0 end
 	local stack = { { inst = root, depth = 0 } }
@@ -183,7 +183,10 @@ function F.tree(root, maxNodes, maxDepth, label)
 		F.add(indent .. "[" .. inst.ClassName .. "] " .. inst.Name)
 		F.attrs(inst, indent)
 		F.props(inst, indent, false)
-		if depth < maxDepth then
+		if skipFn and depth > 0 and skipFn(inst, depth) then
+			local okc, dc = pcall(function() return #inst:GetDescendants() end)
+			F.add(indent .. "  (中身は省略: 子孫" .. tostring(okc and dc or "?") .. "件)")
+		elseif depth < maxDepth then
 			local ok, kids = pcall(function() return inst:GetChildren() end)
 			if ok and kids then
 				table.sort(kids, function(a, b)
@@ -198,6 +201,18 @@ function F.tree(root, maxNodes, maxDepth, label)
 	end
 	F.add("-- " .. n .. "件" .. (truncated and " (上限で打ち切り)" or ""))
 	return n
+end
+
+function F.topCounts(root, label)
+	F.sec(label)
+	if not root then F.add("(なし)") return end
+	local ok, kids = pcall(function() return root:GetChildren() end)
+	if not ok then F.add("(読めない)") return end
+	table.sort(kids, function(a, b) return a.Name < b.Name end)
+	for _, k in ipairs(kids) do
+		local okc, dc = pcall(function() return #k:GetDescendants() end)
+		F.add("[" .. k.ClassName .. "] " .. k.Name .. " 子孫" .. tostring(okc and dc or "?") .. "件")
+	end
 end
 
 function F.scan(root, classes, label, maxNodes)
@@ -322,19 +337,36 @@ function F.remotes()
 		F.sec("リモート受信側の接続先")
 		local ok, desc = pcall(function() return RS:GetDescendants() end)
 		if ok then
+			local byScript, noConn, withConn = {}, {}, 0
 			for _, inst in ipairs(desc) do
 				if inst:IsA("RemoteEvent") or inst:IsA("UnreliableRemoteEvent") then
 					local ok2, conns = pcall(getconnections, inst.OnClientEvent)
 					if ok2 and conns and #conns > 0 then
+						withConn = withConn + 1
 						F.add(F.path(inst) .. " 接続" .. #conns .. "件")
 						for _, c in ipairs(conns) do
 							local ok3, fn = pcall(function() return c.Function end)
 							F.add("  " .. (ok3 and fn and F.fnInfo(fn) or "関数不明")
 								.. " 有効=" .. tostring(pcall(function() return c.Enabled end) and c.Enabled))
+							local src = "不明"
+							if ok3 and fn then
+								local ok4, info = pcall(debug.info, fn, "s")
+								if ok4 and info then src = tostring(info) end
+							end
+							byScript[src] = (byScript[src] or 0) + 1
 						end
+					else
+						noConn[#noConn + 1] = F.path(inst)
 					end
 				end
 			end
+			F.sec("接続先の集計(受け手ごと)")
+			local rows = {}
+			for src, cnt in pairs(byScript) do rows[#rows + 1] = { src = src, cnt = cnt } end
+			table.sort(rows, function(a, b) return a.cnt > b.cnt end)
+			for _, r in ipairs(rows) do F.add(r.cnt .. "件  " .. r.src) end
+			F.sec("受信接続なしのリモート(送信専用候補) " .. #noConn .. "件 / 接続あり " .. withConn .. "件")
+			for _, path in ipairs(noConn) do F.add(path) end
 		end
 	end
 end
@@ -362,7 +394,12 @@ function F.fullDump()
 		F.add("######## 全ダンプ開始 " .. os.date("%H:%M:%S") .. " ########")
 		local steps = {
 			F.env, F.services,
-			function() F.tree(RS, 30000, 20, "ReplicatedStorage全ツリー") end,
+			function()
+				F.topCounts(RS, "RS直下の内訳(子孫件数)")
+				F.tree(RS, 40000, 20, "ReplicatedStorage全ツリー(Content配下は省略)", function(inst, depth)
+					return depth == 1 and inst.Name == "Content"
+				end)
+			end,
 			function()
 				local rf = game:GetService("ReplicatedFirst")
 				F.tree(rf, 5000, 16, "ReplicatedFirst全ツリー")
@@ -637,7 +674,7 @@ function F.save()
 	if type(writefile) == "function" then
 		local ok, err = pcall(writefile, fname, text)
 		if ok then
-			if S.status then S.status.Text = "保存OK: " .. fname .. " (" .. #text .. "字)" end
+			if S.status then S.status.Text = "保存OK(Delta/workspace): " .. fname .. " (" .. #text .. "字)" end
 			F.add("保存OK: " .. fname)
 			return
 		end
@@ -774,7 +811,7 @@ game:GetService("UserInputService").InputEnded:Connect(function(input)
 end)
 title.Active = true
 
-F.add("mvs2_probe v1 起動 " .. os.date("%Y-%m-%d %H:%M:%S"))
+F.add("mvs2_probe v2 起動 " .. os.date("%Y-%m-%d %H:%M:%S"))
 if game.PlaceId ~= 13429790955 then
 	F.add("注意: PlaceId=" .. game.PlaceId .. " (本家は13429790955。サブプレイスかも)")
 end
