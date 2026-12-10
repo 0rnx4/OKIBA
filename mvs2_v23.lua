@@ -1,6 +1,6 @@
 local Env = (typeof(getgenv) == "function" and getgenv()) or _G
 for _, v in pairs(Env) do
-	if typeof(v) == "table" and typeof(v.Settings) == "table" and typeof(v.Runtime) == "table" and not v.Runtime.dead then
+	if typeof(v) == "table" and typeof(v.Settings) == "table" and typeof(v.Runtime) == "table" and typeof(v.Key) == "string" and not v.Runtime.dead then
 		if v.Unload then pcall(v.Unload) end
 	end
 end
@@ -36,7 +36,7 @@ if not LocalPlayer then return end
 local Mouse = nil
 pcall(function() Mouse = LocalPlayer:GetMouse() end)
 
-local VERSION = "v23.1"
+local VERSION = "v23.2"
 local CFG_FILE = "settings_cache.json"
 local WINDUI_URL = "https://raw.githubusercontent.com/Footagesus/WindUI/d2c9bac5f96f997418d680d19cb759892542e492/dist/main.lua"
 local TOUCH_ID_CORNER = 91237
@@ -81,33 +81,41 @@ local R = {
 	lastTrigger = 0, triggerPulse = 0,
 	espFrame = 0, espFailAt = 0, espObjs = {},
 	selfRay = false, hookMouse = false, hookRay = false, hasGnc = false,
-	conns = {}, charConns = {}, pulsedTools = {}, pulsedConns = setmetatable({}, { __mode = "k" }),
+	conns = {}, charConns = {}, pulsedTools = setmetatable({}, { __mode = "k" }), pulsedConns = setmetatable({}, { __mode = "k" }),
 	dtEma = 1 / 60, fpsNow = 60, loadTier = 0, visTtl = 0.1, rayMax = 3, tickId = 0,
 	camObj = Workspace.CurrentCamera, spinAng = 0,
 	guiSyncFns = nil, windWindow = nil, windUI = nil, windErr = nil, guiOpen = false,
+	colWhite = nil, colGreen = nil, actChildConn = nil, actRemConn = nil, overlay = nil,
+	fovRing = nil, fovStroke = nil, lineF = nil,
 	statusPara = nil, fpsPara = nil, statusText = nil, fpsText = nil, fpsHud = nil, errHud = nil,
 	drawText = false, drawLine = false,
 	cmpFn = function(a, b) return a.key < b.key end,
 }
 
 local ErrState = { streak = 0, pause = 0, log = {}, logAt = {}, last = nil }
-local AimState = { pingEma = nil, tsTool = nil, tsVal = nil, hiddenFolder = nil, hiddenAt = 0, bendAt = nil, bendVal = true, throwBackoff = nil, hookRetryAt = 0, lastEspOn = S.esp }
-local FpsState = { orig = nil, lit = nil, ter = nil, qual = nil, capPrev = nil, conn = nil, litConn = nil, charSet = nil, charAt = 0 }
+local AimState = { pingEma = nil, pingV = 60, pingAt = 0, tsTool = nil, tsVal = nil, hiddenFolder = nil, hiddenAt = 0, bendAt = nil, bendVal = true, throwBackoff = nil, hookRetryAt = 0, lastEspOn = S.esp }
+local FpsState = { orig = nil, lit = nil, ter = nil, qual = nil, capPrev = nil, conn = nil, litConn = nil, charSet = nil, charAt = 0, scanGen = 0 }
 local TouchState = { pmCache = nil, tgCache = nil, restoreAt = nil, guardStuck = 0 }
 local OverlayState = { ringX = nil, ringY = nil, ringF = nil, ringCol = nil }
 
-local NameRng = Random.new()
-local function RName()
+local RName
+do
+	local rng = Random.new()
 	local chars = "abcdefghijklmnopqrstuvwxyz0123456789"
-	local out = table.create(12)
-	for i = 1, 12 do
-		local n = NameRng:NextInteger(1, #chars)
-		out[i] = string.sub(chars, n, n)
+	function RName()
+		local out = table.create(12)
+		for i = 1, 12 do
+			local n = rng:NextInteger(1, #chars)
+			out[i] = string.sub(chars, n, n)
+		end
+		return table.concat(out)
 	end
-	return table.concat(out)
 end
 
-local CTL = { Settings = S, Runtime = R, Unload = function() R.dead = true end }
+local CTL = { Settings = S, Runtime = R, App = "MVS2", Version = VERSION, Unload = function()
+	R.dead = true
+	if R.overlay then pcall(function() R.overlay:Destroy() end) R.overlay = nil end
+end }
 local CTLKey = RName()
 CTL.Key = CTLKey
 Env[CTLKey] = CTL
@@ -156,15 +164,12 @@ local function ClearTarget()
 	R.targetKey, R.holdUntil, R.warmP, R.warmTick = math.huge, 0, nil, nil
 end
 
+local PLAYER_CACHES = {
+	"classCache", "velCache", "visCache", "bboxCache",
+	"partsCache", "teamCache", "classTool", "className",
+}
 local function ClearPlayerCaches(p)
-	R.classCache[p] = nil
-	R.velCache[p] = nil
-	R.visCache[p] = nil
-	R.bboxCache[p] = nil
-	R.partsCache[p] = nil
-	R.teamCache[p] = nil
-	R.classTool[p] = nil
-	R.className[p] = nil
+	for _, name in ipairs(PLAYER_CACHES) do R[name][p] = nil end
 	if R.jitter then R.jitter[p] = nil end
 end
 
@@ -204,11 +209,10 @@ local function PlayerList()
 	return R.playerList
 end
 
-local PingCache = { v = 60, at = 0 }
 local function PingMs()
 	local now = os.clock()
-	if now - PingCache.at < 0.5 then return PingCache.v end
-	PingCache.at = now
+	if now - AimState.pingAt < 0.5 then return AimState.pingV end
+	AimState.pingAt = now
 	local v = nil
 	pcall(function() v = LocalPlayer:GetNetworkPing() * 1000 end)
 	if not v or v <= 0 then
@@ -218,9 +222,9 @@ local function PingMs()
 		end)
 	end
 	if v and v > 0 and v < 2000 then
-		PingCache.v = PingCache.v * 0.6 + v * 0.4
+		AimState.pingV = AimState.pingV * 0.6 + v * 0.4
 	end
-	return PingCache.v
+	return AimState.pingV
 end
 
 local function InHidden(char)
@@ -253,8 +257,10 @@ local function Project(cam, worldPos, aim)
 	return sp, on, math.sqrt(dx * dx + dy * dy)
 end
 
-local KNIFE_WORDS = { "knife", "dagger", "blade", "katana", "sword", "kunai", "scythe", "axe", "shank", "shiv" }
-local GUN_WORDS = { "gun", "revolver", "pistol", "sheriff", "blaster", "rifle", "shooter" }
+local TOOL_WORDS = {
+	knife = { "knife", "dagger", "blade", "katana", "sword", "kunai", "scythe", "axe", "shank", "shiv" },
+	gun = { "gun", "revolver", "pistol", "sheriff", "blaster", "rifle", "shooter" },
+}
 
 local function NameHas(name, words)
 	local low = string.lower(name)
@@ -266,21 +272,28 @@ end
 
 local function ToolClass(tool)
 	if not tool or not tool:IsA("Tool") then return nil end
-	if NameHas(tool.Name, KNIFE_WORDS) then return "Knife" end
-	if NameHas(tool.Name, GUN_WORDS) then return "Gun" end
+	if NameHas(tool.Name, TOOL_WORDS.knife) then return "Knife" end
+	if NameHas(tool.Name, TOOL_WORDS.gun) then return "Gun" end
 	for _, ch in ipairs(tool:GetChildren()) do
-		if NameHas(ch.Name, KNIFE_WORDS) then return "Knife" end
-		if NameHas(ch.Name, GUN_WORDS) then return "Gun" end
+		if NameHas(ch.Name, TOOL_WORDS.knife) then return "Knife" end
+		if NameHas(ch.Name, TOOL_WORDS.gun) then return "Gun" end
 	end
 	return nil
 end
 
+local function TeamFields(pl)
+	local team, color, attr, neu = nil, nil, nil, false
+	pcall(function()
+		team = pl.Team
+		color = pl.TeamColor
+		attr = pl:GetAttribute("Team")
+		neu = pl.Neutral
+	end)
+	return team, color, attr, neu
+end
+
 local function RefreshClasses()
-	local lt, lc, la, ln = nil, nil, nil, nil
-	pcall(function() lt = LocalPlayer.Team end)
-	pcall(function() lc = LocalPlayer.TeamColor end)
-	pcall(function() la = LocalPlayer:GetAttribute("Team") end)
-	pcall(function() ln = LocalPlayer.Neutral end)
+	local lt, lc, la, ln = TeamFields(LocalPlayer)
 	local tkey = tostring(lt) .. "/" .. tostring(lc) .. "/" .. tostring(la) .. "/" .. tostring(ln)
 	if tkey ~= R.myTeamKey then
 		R.myTeamKey = tkey
@@ -307,11 +320,7 @@ end
 local function IsEnemy(p)
 	if p == LocalPlayer then return false end
 	if not S.teamCheck then return true end
-	local pt, pc2, pa, pneu = nil, nil, nil, false
-	pcall(function() pt = p.Team end)
-	pcall(function() pc2 = p.TeamColor end)
-	pcall(function() pa = p:GetAttribute("Team") end)
-	pcall(function() pneu = p.Neutral end)
+	local pt, pc2, pa, pneu = TeamFields(p)
 
 	local tc = R.teamCache[p]
 	if tc and tc.key == R.myTeamKey and tc.team == pt and tc.color == pc2 and tc.attr == pa and tc.neu == pneu then
@@ -319,11 +328,7 @@ local function IsEnemy(p)
 	end
 
 	local enemy = true
-	local lt, la, lc, lneu = nil, nil, nil, false
-	pcall(function() lt = LocalPlayer.Team end)
-	pcall(function() la = LocalPlayer:GetAttribute("Team") end)
-	pcall(function() lc = LocalPlayer.TeamColor end)
-	pcall(function() lneu = LocalPlayer.Neutral end)
+	local lt, lc, la, lneu = TeamFields(LocalPlayer)
 
 	if lt ~= nil and pt ~= nil then
 		enemy = (lt ~= pt)
@@ -353,10 +358,15 @@ local function VelTrack(p, root)
 	local pos = root.Position
 	local raw = Vector3.zero
 	pcall(function() raw = root.AssemblyLinearVelocity end)
+	if not (IsFinite(raw.X) and IsFinite(raw.Y) and IsFinite(raw.Z)) then raw = Vector3.zero end
 
 	local e = R.velCache[p]
 	if not e or e.root ~= root then
-		e = { root = root, buf = {}, vel = raw, acc = Vector3.zero }
+		e = {
+			root = root, buf = {}, vel = raw, acc = Vector3.zero,
+			turnAt = nil, pvx = nil, pvz = nil, fx = nil, fy = nil, fz = nil,
+			resid = nil, cacheTick = nil, cacheLast = nil, fitT = nil,
+		}
 		R.velCache[p] = e
 	end
 
@@ -366,7 +376,7 @@ local function VelTrack(p, root)
 		e.buf = {}
 		buf = e.buf
 		last = nil
-		e.turnAt, e.pvx, e.pvz, e.fx, e.fy, e.fz, e.resid, e.cacheTick, e.cacheLast = nil, nil, nil, nil, nil, nil, nil, nil, nil
+		e.turnAt, e.pvx, e.pvz, e.fx, e.fy, e.fz, e.resid, e.cacheTick, e.cacheLast, e.fitT = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	end
 
 	if e.cacheTick == R.tickId and last ~= nil and last == e.cacheLast and now - last.t < 0.012 then
@@ -632,13 +642,13 @@ end
 local VisParams = RaycastParams.new()
 VisParams.FilterType = Enum.RaycastFilterType.Exclude
 VisParams.IgnoreWater = true
-local VisFilterChar, VisFilterCam = nil, nil
+local VisFilter = { char = nil, cam = nil }
 
 local function SyncVisFilter()
 	local lc = CharOf(LocalPlayer)
 	local c = Cam()
-	if lc == VisFilterChar and c == VisFilterCam then return end
-	VisFilterChar, VisFilterCam = lc, c
+	if lc == VisFilter.char and c == VisFilter.cam then return end
+	VisFilter.char, VisFilter.cam = lc, c
 	local filt = {}
 	if lc then filt[#filt + 1] = lc end
 	if c then filt[#filt + 1] = c end
@@ -654,11 +664,11 @@ local function Visible(p, part, char)
 		RayBudget.n = 0
 	end
 	local e = R.visCache[p]
-	if e and now - e.at < R.visTtl and (part.Position - e.pos).Magnitude < 2.5 then
+	if e and e.part == part and now - e.at < R.visTtl and (part.Position - e.pos).Magnitude < 2.5 then
 		return e.v
 	end
 	if RayBudget.n >= R.rayMax then
-		return e and e.v or true
+		return e and e.v or false
 	end
 	local c = Cam()
 	if not c then return true end
@@ -670,7 +680,7 @@ local function Visible(p, part, char)
 	R.selfRay = false
 	if not okRay then return true end
 	local v = not (res and not (char and res.Instance and res.Instance:IsDescendantOf(char)))
-	R.visCache[p] = { v = v, at = now, pos = part.Position }
+	R.visCache[p] = { v = v, at = now, pos = part.Position, part = part }
 	return v
 end
 
@@ -692,8 +702,21 @@ local function RollChance()
 	return R.chanceOk
 end
 
-local CANDS = { "Head", "UpperTorso", "Torso", "HumanoidRootPart", "LowerTorso" }
-local PART_BONUS = { Head = 0, UpperTorso = 16, Torso = 16, HumanoidRootPart = 10, LowerTorso = 12 }
+local CANDS, PART_BONUS = {}, {}
+do
+	local defs = {
+		{ "Head", 0 }, { "UpperTorso", 16 }, { "Torso", 16 },
+		{ "HumanoidRootPart", 10 }, { "LowerTorso", 12 },
+	}
+	for _, d in ipairs(defs) do
+		CANDS[#CANDS + 1] = d[1]
+		PART_BONUS[d[1]] = d[2]
+	end
+end
+local K = { FAR_DIST = 150, FAR_BONUS = 30, FOV_HOLD = 1.4 }
+local function IsTorsoPart(name)
+	return name == "UpperTorso" or name == "Torso" or name == "HumanoidRootPart"
+end
 
 local function PartsFor(p, char)
 	local pc = R.partsCache[p]
@@ -707,7 +730,7 @@ local function PartsFor(p, char)
 		end
 	end
 	if not pc or pc.char ~= char or stale then
-		pc = { char = char, at = os.clock() }
+		pc = { char = char, at = os.clock(), list = nil, one = nil } -- one は共有バッファ、保持禁止
 		local list = {}
 		for _, n in ipairs(CANDS) do
 			local pt = PartOf(char, n)
@@ -769,12 +792,23 @@ end
 local CandBuf = {}
 local CommitSt = { c = nil, aim = nil, fovLim = 0, done = false }
 
+local function PushCand(n, pl, char, part, key)
+	local e = CandBuf[n] or {}
+	CandBuf[n] = e
+	e.p, e.char, e.part, e.key = pl, char, part, key
+end
+
+local function SortCands(n)
+	for i = n + 1, #CandBuf do CandBuf[i] = nil end
+	table.sort(CandBuf, R.cmpFn)
+end
+
 local function CommitTgt(e, lax)
 	local st = CommitSt
 	local pred, fovPos = Predict(e.p, e.part, e.char, true)
 	local sp, on, dist = Project(st.c, fovPos, st.aim)
 	if sp.Z <= 0 or not on then return false end
-	local lim = lax and (st.fovLim * 1.4) or st.fovLim
+	local lim = lax and (st.fovLim * K.FOV_HOLD) or st.fovLim
 	if dist > lim then return false end
 	SetTargetState(e.p, e.part, pred, e.key)
 	st.done = true
@@ -823,16 +857,13 @@ local function FireAcquire()
 			end
 			if bestPart then
 				n = n + 1
-				local e = CandBuf[n] or {}
-				CandBuf[n] = e
-				e.p, e.char, e.part, e.key = p, char, bestPart, bestKey
+				PushCand(n, p, char, bestPart, bestKey)
 			end
 		end
 	end
-	for i = n + 1, #CandBuf do CandBuf[i] = nil end
+	SortCands(n)
 	if n == 0 then return end
-	table.sort(CandBuf, R.cmpFn)
-	CommitSt.c, CommitSt.aim, CommitSt.fovLim = c, aim, wide
+	CommitSt.c, CommitSt.aim, CommitSt.fovLim, CommitSt.done = c, aim, wide, false
 	for i = 1, n do
 		if TryCommitVisible(CandBuf[i]) then return end
 	end
@@ -846,7 +877,7 @@ local function ScorePlayer(p, c, aim, camPos, fovLim, distLim)
 		if not ron or rp.Z <= 0 or rdist > fovLim * 1.25 + 90 then return nil end
 	end
 	local bestPart, bestKey = nil, math.huge
-	local farB = (root0 and (root0.Position - camPos).Magnitude > 150) and 30 or 0
+	local farB = (root0 and (root0.Position - camPos).Magnitude > K.FAR_DIST) and K.FAR_BONUS or 0
 	local airP = S.airTorso and IsAirborne(char)
 	for _, part in ipairs(PartsFor(p, char)) do
 		local aimPos = part.Position
@@ -858,7 +889,7 @@ local function ScorePlayer(p, c, aim, camPos, fovLim, distLim)
 		if on and sp.Z > 0 and d <= fovLim * 1.25 then
 			local key = d - (PART_BONUS[part.Name] or 0)
 			if airP and part.Name == "Head" then key = key + 25 end
-			if farB > 0 and (part.Name == "UpperTorso" or part.Name == "Torso" or part.Name == "HumanoidRootPart") then
+			if farB > 0 and IsTorsoPart(part.Name) then
 				key = key - farB
 			end
 			if key < bestKey then bestKey, bestPart = key, part end
@@ -882,17 +913,17 @@ local function TryStickyTarget(c, aim, camPos, distLim)
 	if not char or R.part.Parent ~= char then return false end
 	if sroot and (sroot.Position - camPos).Magnitude > distLim then return false end
 	local bestPart, bestKey = R.part, math.huge
-	local farS = (R.rawPos and (R.rawPos - camPos).Magnitude > 150)
+	local farS = (R.rawPos and (R.rawPos - camPos).Magnitude > K.FAR_DIST)
 	for _, part in ipairs(PartsFor(R.target, char)) do
 		local sp2, on2, d2 = Project(c, part.Position, aim)
-		if on2 and sp2.Z > 0 and d2 <= S.fov * 1.4 then
+		if on2 and sp2.Z > 0 and d2 <= S.fov * K.FOV_HOLD then
 			local k2 = d2 - (PART_BONUS[part.Name] or 0)
-			if farS and (part.Name == "UpperTorso" or part.Name == "Torso" or part.Name == "HumanoidRootPart") then k2 = k2 - 30 end
+			if farS and IsTorsoPart(part.Name) then k2 = k2 - K.FAR_BONUS end
 			if k2 < bestKey then bestKey, bestPart = k2, part end
 		end
 	end
 	local sp, on, kd = Project(c, bestPart.Position, aim)
-	if on and sp.Z > 0 and kd <= S.fov * 1.4 and Visible(R.target, bestPart, char) then
+	if on and sp.Z > 0 and kd <= S.fov * K.FOV_HOLD and Visible(R.target, bestPart, char) then
 		local e0 = R.stickyEnt
 		e0.p, e0.char, e0.part, e0.key = R.target, char, bestPart, R.targetKey
 		return CommitTgt(e0, true)
@@ -908,19 +939,20 @@ local function SelectTarget()
 	local distLim = S.multiFire and 1e6 or S.maxDist
 	local now = os.clock()
 
-	if S.multiFire and R.multiKeepAt and now - R.multiKeepAt < 0.03 and R.target and R.part then
+	local function KeepCurrent(needVisible)
+		if not (R.target and R.part) then return false end
 		local kchar = IsValidTarget(R.target, true)
-		if kchar and R.part.Parent == kchar and Visible(R.target, R.part, kchar) then
+		if kchar and R.part.Parent == kchar and (not needVisible or Visible(R.target, R.part, kchar)) then
 			SetTargetState(R.target, R.part, Predict(R.target, R.part, kchar, true), nil)
-			return
+			return true
 		end
+		return false
 	end
-	if not S.multiFire and R.loadTier == 2 and R.scanKeepAt and now - R.scanKeepAt < 0.02 and R.target and R.part then
-		local kchar = IsValidTarget(R.target, true)
-		if kchar and R.part.Parent == kchar then
-			SetTargetState(R.target, R.part, Predict(R.target, R.part, kchar, true), nil)
-			return
-		end
+	if S.multiFire and R.multiKeepAt and now - R.multiKeepAt < 0.03 then
+		if KeepCurrent(true) then return end
+	end
+	if not S.multiFire and R.loadTier == 2 and R.scanKeepAt and now - R.scanKeepAt < 0.02 then
+		if KeepCurrent(false) then return end
 	end
 	R.scanKeepAt = now
 
@@ -929,13 +961,10 @@ local function SelectTarget()
 		local char, bestPart, key = ScorePlayer(p, c, aim, camPos, fovLim, distLim)
 		if char then
 			n = n + 1
-			local e = CandBuf[n] or {}
-			CandBuf[n] = e
-			e.p, e.char, e.part, e.key = p, char, bestPart, key
+			PushCand(n, p, char, bestPart, key)
 		end
 	end
-	for i = n + 1, #CandBuf do CandBuf[i] = nil end
-	table.sort(CandBuf, R.cmpFn)
+	SortCands(n)
 
 	CommitSt.c, CommitSt.aim, CommitSt.fovLim, CommitSt.done = c, aim, fovLim, false
 
@@ -970,9 +999,9 @@ local function SelectTarget()
 
 	if not CommitSt.done and R.target and R.part then
 		local char = IsValidTarget(R.target, true)
-		if char and R.part.Parent == char then
+		if char and R.part.Parent == char and Visible(R.target, R.part, char) then
 			local sp, on, fd = Project(c, R.part.Position, aim)
-			if on and sp.Z > 0 and fd <= S.fov * 1.4 and (R.part.Position - camPos).Magnitude <= distLim then
+			if on and sp.Z > 0 and fd <= S.fov * K.FOV_HOLD and (R.part.Position - camPos).Magnitude <= distLim then
 				SetTargetState(R.target, R.part, Predict(R.target, R.part, char, true), nil)
 				return
 			end
@@ -1019,6 +1048,7 @@ end
 
 local function SilentReady()
 	if R.dead or R.charDead or not S.silent or not R.part or not R.pos then return false end
+	if os.clock() <= ErrState.pause then return false end
 	if S.fireGate and not IsFiring() then return false end
 	return BendAllowed() and RollChance()
 end
@@ -1050,7 +1080,7 @@ end
 local function RestoreTouch(full)
 	if not R.touchOnly or R.dead then return end
 	local now = os.clock()
-	if TouchState.restoreAt and now - TouchState.restoreAt < 0.03 then return end
+	if not full and TouchState.restoreAt and now - TouchState.restoreAt < 0.03 then return end
 	TouchState.restoreAt = now
 
 	local cache = TouchState.tgCache
@@ -1104,7 +1134,8 @@ local function CallerIsGame()
 end
 
 local function InstallHooks()
-	if R.hookMouse and R.hookRay then return end
+	local needMouse, needRay = S.silentMouse, (S.silentRay or S.silentCamRay)
+	if (not needMouse or R.hookMouse) and (not needRay or R.hookRay) then return end
 	if typeof(hookmetamethod) ~= "function" then return end
 	if not Mouse then pcall(function() Mouse = LocalPlayer:GetMouse() end) end
 	if not R.camObj then R.camObj = Cam() end
@@ -1114,6 +1145,7 @@ local function InstallHooks()
 		local ok, err = pcall(function()
 			local oldIndex
 			oldIndex = hookmetamethod(game, "__index", Wrap(function(self, key)
+				if typeof(oldIndex) ~= "function" then return nil end
 				if self ~= Mouse or R.dead or not S.silent or not S.silentMouse then return oldIndex(self, key) end
 				if key ~= "Hit" and key ~= "Target" and key ~= "UnitRay" then return oldIndex(self, key) end
 				if not CallerIsGame() or not SilentReady() then return oldIndex(self, key) end
@@ -1138,6 +1170,7 @@ local function InstallHooks()
 				end
 				return orig
 			end))
+			if typeof(oldIndex) ~= "function" then error("hookmetamethod returned no old function") end
 			R.hookMouse = true
 		end)
 		if not ok then R.hookMouse = false LogErr("hookMouse", err) end
@@ -1147,6 +1180,7 @@ local function InstallHooks()
 		local ok, err = pcall(function()
 			local oldName
 			oldName = hookmetamethod(game, "__namecall", Wrap(function(self, ...)
+				if typeof(oldName) ~= "function" then return nil end
 				if R.dead or R.selfRay or not S.silent then return oldName(self, ...) end
 				local isWs = (self == Workspace)
 				local isCam = (not isWs) and (self == (R.camObj or Workspace.CurrentCamera))
@@ -1192,22 +1226,37 @@ local function InstallHooks()
 				end
 				return oldName(self, ...)
 			end))
+			if typeof(oldName) ~= "function" then error("hookmetamethod returned no old function") end
 			R.hookRay = true
 		end)
 		if not ok then R.hookRay = false LogErr("hookRay", err) end
 	end
 end
 
-local ESP_COLORS = {
-	Red = Color3.fromRGB(255, 70, 70), Green = Color3.fromRGB(70, 255, 120),
-	Blue = Color3.fromRGB(80, 150, 255), Purple = Color3.fromRGB(190, 110, 255),
-	White = Color3.fromRGB(245, 245, 245), Orange = Color3.fromRGB(255, 150, 50),
-	Cyan = Color3.fromRGB(60, 230, 230), Pink = Color3.fromRGB(255, 110, 190),
+local ESP_COLORS, COLOR_ENUM, COLOR_OPTS = {}, {}, {}
+do
+	local defs = {
+		{ "Red", "赤", Color3.fromRGB(255, 70, 70) },
+		{ "Green", "緑", Color3.fromRGB(70, 255, 120) },
+		{ "Blue", "青", Color3.fromRGB(80, 150, 255) },
+		{ "Purple", "紫", Color3.fromRGB(190, 110, 255) },
+		{ "White", "白", Color3.fromRGB(245, 245, 245) },
+		{ "Orange", "橙", Color3.fromRGB(255, 150, 50) },
+		{ "Cyan", "水色", Color3.fromRGB(60, 230, 230) },
+		{ "Pink", "桃", Color3.fromRGB(255, 110, 190) },
+	}
+	for _, d in ipairs(defs) do
+		ESP_COLORS[d[1]] = d[3]
+		COLOR_ENUM[d[1]] = true
+		COLOR_OPTS[#COLOR_OPTS + 1] = { d[2], d[1] }
+	end
+end
+local COL = {
+	gold = Color3.fromRGB(255, 210, 60),
+	skelOut = Color3.fromRGB(5, 5, 8),
+	knife = Color3.fromRGB(255, 80, 110),
+	gun = Color3.fromRGB(80, 170, 255),
 }
-local GOLD_COL = Color3.fromRGB(255, 210, 60)
-local SKEL_OUT_COL = Color3.fromRGB(5, 5, 8)
-local KNIFE_COL = Color3.fromRGB(255, 80, 110)
-local GUN_COL = Color3.fromRGB(80, 170, 255)
 
 local function ShadeCol(c, f) return Color3.new(c.R * f, c.G * f, c.B * f) end
 local function DesatCol(c) return Color3.new(c.R * 0.45 + 0.18, c.G * 0.45 + 0.18, c.B * 0.5 + 0.2) end
@@ -1222,14 +1271,22 @@ pcall(function()
 	end
 end)
 
+-- 3番目の true は関節ドットを置く骨（手・足の先端）
 local BONES = {
-	{ "Head", "UpperTorso" }, { "UpperTorso", "LowerTorso" },
-	{ "UpperTorso", "LeftUpperArm" }, { "LeftUpperArm", "LeftLowerArm" }, { "LeftLowerArm", "LeftHand" },
-	{ "UpperTorso", "RightUpperArm" }, { "RightUpperArm", "RightLowerArm" }, { "RightLowerArm", "RightHand" },
-	{ "LowerTorso", "LeftUpperLeg" }, { "LeftUpperLeg", "LeftLowerLeg" }, { "LeftLowerLeg", "LeftFoot" },
-	{ "LowerTorso", "RightUpperLeg" }, { "RightUpperLeg", "RightLowerLeg" }, { "RightLowerLeg", "RightFoot" },
+	{ "Head", "UpperTorso", false, 1 }, { "UpperTorso", "LowerTorso", false, 1 },
+	{ "UpperTorso", "LeftUpperArm", false, 2 }, { "LeftUpperArm", "LeftLowerArm", false, 2 },
+	{ "LeftLowerArm", "LeftHand", true, 3 },
+	{ "UpperTorso", "RightUpperArm", false, 2 }, { "RightUpperArm", "RightLowerArm", false, 2 },
+	{ "RightLowerArm", "RightHand", true, 3 },
+	{ "LowerTorso", "LeftUpperLeg", false, 2 }, { "LeftUpperLeg", "LeftLowerLeg", false, 2 },
+	{ "LeftLowerLeg", "LeftFoot", true, 3 },
+	{ "LowerTorso", "RightUpperLeg", false, 2 }, { "RightUpperLeg", "RightLowerLeg", false, 2 },
+	{ "RightLowerLeg", "RightFoot", true, 3 },
 }
-local BONE_TIER = { 1, 1, 2, 2, 3, 2, 2, 3, 2, 2, 3, 2, 2, 3 }
+local JOINT_BONES = {}
+for i, b in ipairs(BONES) do
+	if b[3] then JOINT_BONES[#JOINT_BONES + 1] = i end
+end
 
 local function ForEachDraw(o, fn)
 	for _, d in pairs(o.draws) do
@@ -1239,6 +1296,29 @@ local function ForEachDraw(o, fn)
 			fn(d)
 		end
 	end
+end
+
+-- Drawing への書き込みは変わった時だけ（Delta では書き込み自体が重い）
+local DrawCache = setmetatable({}, { __mode = "k" })
+local function SetDraw(d, prop, val)
+	local c = DrawCache[d]
+	if not c then
+		c = {}
+		DrawCache[d] = c
+	end
+	local old = c[prop]
+	if old ~= nil then
+		local tv = typeof(val)
+		if tv == "Vector2" then
+			if old.X == val.X and old.Y == val.Y then return end
+		elseif tv == "Color3" then
+			if old.R == val.R and old.G == val.G and old.B == val.B then return end
+		elseif old == val then
+			return
+		end
+	end
+	c[prop] = val
+	d[prop] = val
 end
 
 local function ClearESP(p)
@@ -1252,7 +1332,7 @@ end
 local function HideESP(o)
 	if o.hidden then return end
 	o.hidden = true
-	ForEachDraw(o, function(d) pcall(function() d.Visible = false end) end)
+	ForEachDraw(o, function(d) pcall(function() SetDraw(d, "Visible", false) end) end)
 end
 
 local function BuildESP(p)
@@ -1277,7 +1357,7 @@ local function BuildESP(p)
 			fill = NewDraw("Square", { Thickness = 0, Filled = true, Transparency = 0.3, ZIndex = 4, Visible = false }),
 			hpBg = NewDraw("Square", { Thickness = 0, Filled = true, Transparency = 0.55, Color = Color3.fromRGB(10, 10, 14), ZIndex = 5, Visible = false }),
 			hp = NewDraw("Square", { Thickness = 0, Filled = true, Transparency = 1, ZIndex = 6, Visible = false }),
-			boxOut = NewDraw("Square", { Thickness = 3, Filled = false, Transparency = 1, Color = SKEL_OUT_COL, ZIndex = 4, Visible = false }),
+			boxOut = NewDraw("Square", { Thickness = 2, Filled = false, Transparency = 1, Color = COL.skelOut, ZIndex = 4, Visible = false }),
 		}
 		if R.drawText then
 			draws.name = NewDraw("Text", { Center = true, Outline = true, Size = 13, Transparency = 1, ZIndex = 5, Visible = false })
@@ -1293,7 +1373,7 @@ local function BuildESP(p)
 				draws.skel, draws.skelOut, draws.skelJt, draws.corner = {}, {}, {}, {}
 				for i = 1, #BONES do
 					draws.skel[i] = NewDraw("Line", { Thickness = 1, Transparency = 1, ZIndex = 5, Visible = false })
-					draws.skelOut[i] = NewDraw("Line", { Thickness = 3, Transparency = 1, Color = SKEL_OUT_COL, ZIndex = 4, Visible = false })
+					draws.skelOut[i] = NewDraw("Line", { Thickness = 3, Transparency = 1, Color = COL.skelOut, ZIndex = 4, Visible = false })
 				end
 				for i = 1, 5 do
 					draws.skelJt[i] = NewDraw("Circle", { Thickness = 1, Filled = true, Transparency = 1, ZIndex = 6, Visible = false })
@@ -1313,7 +1393,13 @@ local function BuildESP(p)
 		end) then
 			DropMade(amark + 1)
 		end
-		return { draws = draws, hidden = true, nameKey = false }
+		return {
+			draws = draws, hidden = true, nameKey = false,
+			boneChar = nil, boneAt = nil, boneParts = nil, boneList = nil,
+			bonePartial = false, headPart = nil, projP = nil, projOn = nil,
+			hpFrac = nil, hpCol = nil, hpColF = nil, geo = nil,
+			infoD = nil, infoH = nil, infoSH = nil, infoW = nil, skCache = nil,
+		}
 	end)
 
 	if ok and o then
@@ -1329,10 +1415,10 @@ local function BaseEspColor(p, isTgt)
 	local col = ESP_COLORS[S.espColor] or ESP_COLORS.Red
 	local cls = R.classCache[p]
 	if S.espRoleColor then
-		if cls == "Knife" then col = KNIFE_COL
-		elseif cls == "Gun" then col = GUN_COL end
+		if cls == "Knife" then col = COL.knife
+		elseif cls == "Gun" then col = COL.gun end
 	end
-	if isTgt and S.espTargetCol then col = GOLD_COL end
+	if isTgt and S.espTargetCol then col = COL.gold end
 	return col, cls
 end
 
@@ -1355,12 +1441,12 @@ local function DrawArrow(o, cam, root, p, isTgt)
 	local ax, ay = ccx + dx * rr, ccy + dy * rr
 	local distA = (root.Position - cam.CFrame.Position).Magnitude
 	local sf = (1.25 - math.clamp(distA / 800, 0, 1) * 0.55) * ((isTgt and S.espTargetCol) and 1.25 or 1)
-	tri.PointA = Vector2.new(ax + dx * 16 * sf, ay + dy * 16 * sf)
-	tri.PointB = Vector2.new(ax - dx * 8 * sf - dy * 8 * sf, ay - dy * 8 * sf + dx * 8 * sf)
-	tri.PointC = Vector2.new(ax - dx * 8 * sf + dy * 8 * sf, ay - dy * 8 * sf - dx * 8 * sf)
-	tri.Color = BaseEspColor(p, isTgt)
-	tri.Transparency = isTgt and 1 or 0.85
-	tri.Visible = true
+	SetDraw(tri, "PointA", Vector2.new(ax + dx * 14 * sf, ay + dy * 14 * sf))
+	SetDraw(tri, "PointB", Vector2.new(ax - dx * 7 * sf - dy * 7 * sf, ay - dy * 7 * sf + dx * 7 * sf))
+	SetDraw(tri, "PointC", Vector2.new(ax - dx * 7 * sf + dy * 7 * sf, ay - dy * 7 * sf - dx * 7 * sf))
+	SetDraw(tri, "Color", BaseEspColor(p, isTgt))
+	SetDraw(tri, "Transparency", isTgt and 1 or 0.85)
+	SetDraw(tri, "Visible", true)
 	o.hidden = false
 	return true
 end
@@ -1386,17 +1472,26 @@ local function DrawSkeleton(o, cam, char, h, col, alpha, isTgt, visKnown, visOk,
 	local d = o.draws
 	if not d.skel then return end
 	local showSkel = S.espSkeleton and R.loadTier < 2 and o.boneParts ~= nil
+	local showJoints = S.espSkelJoints and R.loadTier < 2 and o.boneParts ~= nil
 	local skC1, skC2, skC3, skTh = col, col, col, 1
 
-	if showSkel then
+	if showSkel or showJoints then
 		local skBase = col
 		if S.espSkelMode == "Health" then skBase = hpCol
 		elseif S.espSkelMode == "Custom" then skBase = ESP_COLORS[S.espSkelCol] or col end
 		if S.espSkelMode ~= "Role" then
-			if isTgt and S.espTargetCol then skBase = GOLD_COL end
+			if isTgt and S.espTargetCol then skBase = COL.gold end
 			if S.espVisCol and visKnown and not visOk then skBase = DesatCol(skBase) end
 		end
-		skC1, skC2, skC3 = skBase, ShadeCol(skBase, 0.8), ShadeCol(skBase, 0.62)
+		local cache = o.skCache
+		if not cache or cache.r ~= skBase.R or cache.g ~= skBase.G or cache.b ~= skBase.B then
+			cache = {
+				r = skBase.R, g = skBase.G, b = skBase.B,
+				c1 = skBase, c2 = ShadeCol(skBase, 0.8), c3 = ShadeCol(skBase, 0.62),
+			}
+			o.skCache = cache
+		end
+		skC1, skC2, skC3 = cache.c1, cache.c2, cache.c3
 		skTh = math.min(math.clamp(math.floor(h / 70 + 0.5), 1, 3) * S.espSkelThick, 4)
 		for _, pt in ipairs(o.boneList) do
 			if pt.Parent == char then
@@ -1416,43 +1511,43 @@ local function DrawSkeleton(o, cam, char, h, col, alpha, isTgt, visKnown, visOk,
 			if pa and pb and pa.Parent == char and pb.Parent == char then
 				local sa, sb = o.projP[pa], o.projP[pb]
 				if sa and sb and o.projOn[pa] and o.projOn[pb] and sa.Z > 0 and sb.Z > 0 then
-					local tier = BONE_TIER[i]
-					ln.From = Vector2.new(sa.X, sa.Y)
-					ln.To = Vector2.new(sb.X, sb.Y)
-					ln.Color = tier == 1 and skC1 or (tier == 2 and skC2 or skC3)
-					ln.Transparency = alpha * (tier == 1 and 1 or (tier == 2 and 0.92 or 0.85))
-					ln.Thickness = (i == 1) and (skTh + 1) or skTh
+					local tier = BONES[i][4]
+					SetDraw(ln, "From", Vector2.new(sa.X, sa.Y))
+					SetDraw(ln, "To", Vector2.new(sb.X, sb.Y))
+					SetDraw(ln, "Color", tier == 1 and skC1 or (tier == 2 and skC2 or skC3))
+					SetDraw(ln, "Transparency", alpha * (tier == 1 and 1 or (tier == 2 and 0.92 or 0.85)))
+					SetDraw(ln, "Thickness", (i == 1) and (skTh + 1) or skTh)
 					vis = true
 					if lo and S.espSkelOutline then
-						lo.From, lo.To = ln.From, ln.To
-						lo.Thickness = ln.Thickness + 2
-						lo.Transparency = alpha * 0.9
+						SetDraw(lo, "From", ln.From)
+						SetDraw(lo, "To", ln.To)
+						SetDraw(lo, "Thickness", ln.Thickness + 2)
+						SetDraw(lo, "Transparency", alpha * 0.9)
 					end
 				end
 			end
 		end
-		ln.Visible = vis
-		if lo then lo.Visible = vis and S.espSkelOutline == true end
+		SetDraw(ln, "Visible", vis)
+		if lo then SetDraw(lo, "Visible", vis and S.espSkelOutline == true) end
 	end
 
 	if d.skelJt then
-		local jvis = showSkel and S.espSkelJoints
-		for j = 1, 5 do
+		local jvis = showJoints
+		for j = 1, #d.skelJt do
 			local jt = d.skelJt[j]
 			local jv = false
 			if jvis then
-				local jp = (j == 1 and o.headPart) or (j == 2 and o.boneParts[5][2]) or (j == 3 and o.boneParts[8][2])
-					or (j == 4 and o.boneParts[11][2]) or o.boneParts[14][2]
+				local jp = (j == 1 and o.headPart) or o.boneParts[JOINT_BONES[j - 1]][2]
 				local sp6 = jp and jp.Parent == char and o.projP[jp]
 				if sp6 and o.projOn[jp] and sp6.Z > 0 then
-					jt.Position = Vector2.new(sp6.X, sp6.Y)
-					jt.Radius = math.clamp(h * 0.05, 1.5, 5)
-					jt.Color = skC1
-					jt.Transparency = alpha
+					SetDraw(jt, "Position", Vector2.new(sp6.X, sp6.Y))
+					SetDraw(jt, "Radius", math.clamp(h * 0.05, 1.5, 5))
+					SetDraw(jt, "Color", skC1)
+					SetDraw(jt, "Transparency", alpha)
 					jv = true
 				end
 			end
-			jt.Visible = jv
+			SetDraw(jt, "Visible", jv)
 		end
 	end
 end
@@ -1460,48 +1555,52 @@ end
 local function DrawBoxElements(d, cx, w, h, bx, by, bw, bh, tspY, bspY, col, alpha, isTgt)
 	local cornerMode = S.espBoxStyle == "Corner" and d.corner ~= nil
 	if d.fill then
-		d.fill.Visible = S.espChams and S.espFill
-		if d.fill.Visible then
-			d.fill.Position = Vector2.new(cx - w / 2, tspY)
-			d.fill.Size = Vector2.new(w, h)
-			d.fill.Color = col
-			d.fill.Transparency = 0.22 * alpha
+		local fv = S.espChams and S.espFill
+		SetDraw(d.fill, "Visible", fv)
+		if fv then
+			SetDraw(d.fill, "Position", Vector2.new(cx - w / 2, tspY))
+			SetDraw(d.fill, "Size", Vector2.new(w, h))
+			SetDraw(d.fill, "Color", col)
+			SetDraw(d.fill, "Transparency", 0.22 * alpha)
 		end
 	end
 	if d.boxOut then
-		d.boxOut.Visible = S.espChams and not cornerMode and S.espOutline
-		if d.boxOut.Visible then
-			d.boxOut.Position = Vector2.new(bx, by)
-			d.boxOut.Size = Vector2.new(bw, bh)
-			d.boxOut.Transparency = alpha
+		local ov = S.espChams and not cornerMode and S.espOutline
+		SetDraw(d.boxOut, "Visible", ov)
+		if ov then
+			SetDraw(d.boxOut, "Position", Vector2.new(bx, by))
+			SetDraw(d.boxOut, "Size", Vector2.new(bw, bh))
+			SetDraw(d.boxOut, "Transparency", alpha)
 		end
 	end
-	d.box.Visible = S.espChams and not cornerMode
-	if d.box.Visible then
-		d.box.Position = Vector2.new(bx, by)
-		d.box.Size = Vector2.new(bw, bh)
-		d.box.Color = col
-		d.box.Transparency = alpha
-		d.box.Thickness = isTgt and 2 or 1
+	local bv = S.espChams and not cornerMode
+	SetDraw(d.box, "Visible", bv)
+	if bv then
+		SetDraw(d.box, "Position", Vector2.new(bx, by))
+		SetDraw(d.box, "Size", Vector2.new(bw, bh))
+		SetDraw(d.box, "Color", col)
+		SetDraw(d.box, "Transparency", alpha)
+		SetDraw(d.box, "Thickness", isTgt and 2 or 1)
 	end
 	if d.corner then
-		local cl = math.min(w, h) * 0.28
+		local cl = math.min(w, h) * 0.24
 		local xl, xr = cx - w / 2, cx + w / 2
 		local visC = S.espChams and cornerMode
-		for i = 1, 8 do
+		for i = 1, #d.corner do
 			local ln = d.corner[i]
-			ln.Visible = visC
+			SetDraw(ln, "Visible", visC)
 			if visC then
-				if i == 1 then ln.From = Vector2.new(xl, tspY) ln.To = Vector2.new(xl + cl, tspY)
-				elseif i == 2 then ln.From = Vector2.new(xr, tspY) ln.To = Vector2.new(xr - cl, tspY)
-				elseif i == 3 then ln.From = Vector2.new(xl, tspY) ln.To = Vector2.new(xl, tspY + cl)
-				elseif i == 4 then ln.From = Vector2.new(xr, tspY) ln.To = Vector2.new(xr, tspY + cl)
-				elseif i == 5 then ln.From = Vector2.new(xl, bspY) ln.To = Vector2.new(xl + cl, bspY)
-				elseif i == 6 then ln.From = Vector2.new(xr, bspY) ln.To = Vector2.new(xr - cl, bspY)
-				elseif i == 7 then ln.From = Vector2.new(xl, bspY) ln.To = Vector2.new(xl, bspY - cl)
-				else ln.From = Vector2.new(xr, bspY) ln.To = Vector2.new(xr, bspY - cl) end
-				ln.Color = col
-				ln.Transparency = alpha
+				if i == 1 then SetDraw(ln, "From", Vector2.new(xl, tspY)) SetDraw(ln, "To", Vector2.new(xl + cl, tspY))
+				elseif i == 2 then SetDraw(ln, "From", Vector2.new(xr, tspY)) SetDraw(ln, "To", Vector2.new(xr - cl, tspY))
+				elseif i == 3 then SetDraw(ln, "From", Vector2.new(xl, tspY)) SetDraw(ln, "To", Vector2.new(xl, tspY + cl))
+				elseif i == 4 then SetDraw(ln, "From", Vector2.new(xr, tspY)) SetDraw(ln, "To", Vector2.new(xr, tspY + cl))
+				elseif i == 5 then SetDraw(ln, "From", Vector2.new(xl, bspY)) SetDraw(ln, "To", Vector2.new(xl + cl, bspY))
+				elseif i == 6 then SetDraw(ln, "From", Vector2.new(xr, bspY)) SetDraw(ln, "To", Vector2.new(xr - cl, bspY))
+				elseif i == 7 then SetDraw(ln, "From", Vector2.new(xl, bspY)) SetDraw(ln, "To", Vector2.new(xl, bspY - cl))
+				else SetDraw(ln, "From", Vector2.new(xr, bspY)) SetDraw(ln, "To", Vector2.new(xr, bspY - cl)) end
+				SetDraw(ln, "Color", col)
+				SetDraw(ln, "Transparency", alpha)
+				SetDraw(ln, "Thickness", isTgt and 2 or 1)
 			end
 		end
 	end
@@ -1510,55 +1609,64 @@ end
 local function DrawBarsAndDots(o, c, char, cx, h, tsp, bsp, bx, by, bh, frac, col, alpha, isTgt)
 	local d = o.draws
 	if d.hpBg then
-		d.hpBg.Visible = S.espHealth
-		if d.hpBg.Visible then d.hpBg.Position = Vector2.new(bx - 6, by) d.hpBg.Size = Vector2.new(5, bh) end
+		SetDraw(d.hpBg, "Visible", S.espHealth)
+		if S.espHealth then
+			SetDraw(d.hpBg, "Position", Vector2.new(bx - 5, by))
+			SetDraw(d.hpBg, "Size", Vector2.new(4, bh))
+		end
 	end
-	d.hp.Visible = S.espHealth
-	if d.hp.Visible then
-		d.hp.Position = Vector2.new(bx - 5, by + bh * (1 - frac))
-		d.hp.Size = Vector2.new(3, bh * frac)
-		d.hp.Color = o.hpCol
+	SetDraw(d.hp, "Visible", S.espHealth)
+	if S.espHealth then
+		SetDraw(d.hp, "Position", Vector2.new(bx - 4, by + bh * (1 - frac)))
+		SetDraw(d.hp, "Size", Vector2.new(2, bh * frac))
+		SetDraw(d.hp, "Color", o.hpCol)
 	end
 	if d.tracer then
-		d.tracer.Visible = S.espTracer
-		if d.tracer.Visible then
-			d.tracer.From = Vector2.new(c.ViewportSize.X / 2, c.ViewportSize.Y)
-			d.tracer.To = Vector2.new(cx, bsp.Y)
-			d.tracer.Color = col
-			d.tracer.Transparency = 0.7 * alpha
+		SetDraw(d.tracer, "Visible", S.espTracer)
+		if S.espTracer then
+			SetDraw(d.tracer, "From", Vector2.new(c.ViewportSize.X / 2, c.ViewportSize.Y))
+			SetDraw(d.tracer, "To", Vector2.new(cx, bsp.Y))
+			SetDraw(d.tracer, "Color", col)
+			SetDraw(d.tracer, "Transparency", 0.7 * alpha)
 		end
 	end
 	if d.dot then
-		d.dot.Visible = S.espHeadDot or (isTgt and S.espTargetCol)
-		if d.dot.Visible then
+		local dv = S.espHeadDot or (isTgt and S.espTargetCol)
+		SetDraw(d.dot, "Visible", dv)
+		if dv then
 			local headP = (o.headPart and o.headPart.Parent == char) and o.headPart or PartOf(char, "Head")
 			local hsp = headP and c:WorldToViewportPoint(headP.Position) or tsp
-			d.dot.Position = Vector2.new(hsp.X, hsp.Y)
-			d.dot.Radius = math.clamp(h * 0.09, 2, 9) * ((isTgt and S.espTargetCol) and 1.35 or 1)
-			d.dot.Color = col
-			d.dot.Transparency = alpha
+			SetDraw(d.dot, "Position", Vector2.new(hsp.X, hsp.Y))
+			SetDraw(d.dot, "Radius", math.clamp(h * 0.09, 2, 9) * ((isTgt and S.espTargetCol) and 1.35 or 1))
+			SetDraw(d.dot, "Color", col)
+			SetDraw(d.dot, "Transparency", alpha)
 		end
 	end
 end
 
+local INFO_COL = {
+	near = Color3.fromRGB(255, 120, 120),
+	mid = Color3.fromRGB(235, 235, 240),
+	far = Color3.fromRGB(170, 180, 200),
+}
 local function DrawLabels(o, p, pcls, cx, tspY, bspY, col, alpha, distW, hpVal)
 	local d = o.draws
 	if d.name then
-		d.name.Visible = S.espName
+		SetDraw(d.name, "Visible", S.espName)
 		if S.espName then
-			d.name.Position = Vector2.new(cx, tspY - 17)
+			SetDraw(d.name, "Position", Vector2.new(cx, tspY - 18))
 			if o.nameKey ~= pcls then
 				o.nameKey = pcls
-				d.name.Text = (pcls == "Knife" and "[刀] " or pcls == "Gun" and "[銃] " or "") .. p.DisplayName
+				SetDraw(d.name, "Text", (pcls == "Knife" and "[刀] " or pcls == "Gun" and "[銃] " or "") .. p.DisplayName)
 			end
-			d.name.Color = col
-			d.name.Transparency = alpha
+			SetDraw(d.name, "Color", col)
+			SetDraw(d.name, "Transparency", alpha)
 		end
 	end
 	if d.info then
-		d.info.Visible = S.espDistance
+		SetDraw(d.info, "Visible", S.espDistance)
 		if S.espDistance then
-			d.info.Position = Vector2.new(cx, bspY + 3)
+			SetDraw(d.info, "Position", Vector2.new(cx, bspY + 4))
 			local dist = math.floor(distW)
 			local hpInt = math.floor(hpVal)
 			local wname = S.espWeaponName and R.className[p] or nil
@@ -1566,11 +1674,10 @@ local function DrawLabels(o, p, pcls, cx, tspY, bspY, col, alpha, distW, hpVal)
 				o.infoD, o.infoH, o.infoSH, o.infoW = dist, hpInt, S.espHealth, wname
 				local tx = S.espHealth and string.format("%dm  %d", dist, hpInt) or string.format("%dm", dist)
 				if wname then tx = tx .. "  " .. wname end
-				d.info.Text = tx
+				SetDraw(d.info, "Text", tx)
 			end
-			d.info.Color = dist < 60 and Color3.fromRGB(255, 120, 120)
-				or (dist < 200 and Color3.fromRGB(235, 235, 240) or Color3.fromRGB(170, 180, 200))
-			d.info.Transparency = alpha
+			SetDraw(d.info, "Color", dist < 60 and INFO_COL.near or (dist < 200 and INFO_COL.mid or INFO_COL.far))
+			SetDraw(d.info, "Transparency", alpha)
 		end
 	end
 end
@@ -1611,16 +1718,34 @@ local function RenderEspPlayer(p, c, refPos, now)
 
 	if not o and now - R.espFailAt > 2 then o = BuildESP(p) end
 	if not o then return end
+	o.hidden = false
 
 	local h = bsp.Y - tsp.Y
 	local w, cx = h * 0.55, tsp.X
-	local tlS = c:WorldToViewportPoint((cf * CFrame.new(-size.X / 2, size.Y / 2, 0)).Position)
-	local trS = c:WorldToViewportPoint((cf * CFrame.new(size.X / 2, size.Y / 2, 0)).Position)
-	if tlS.Z > 0 and trS.Z > 0 then
-		local w2 = math.abs(trS.X - tlS.X)
-		if w2 >= 8 then w = w2 end
-		cx = (tlS.X + trS.X) / 2
+	if R.loadTier < 2 then
+		local tlS = c:WorldToViewportPoint((cf * CFrame.new(-size.X / 2, size.Y / 2, 0)).Position)
+		local trS = c:WorldToViewportPoint((cf * CFrame.new(size.X / 2, size.Y / 2, 0)).Position)
+		if tlS.Z > 0 and trS.Z > 0 then
+			local w2 = math.abs(trS.X - tlS.X)
+			if w2 >= 8 then w = w2 end
+			cx = (tlS.X + trS.X) / 2
+		end
 	end
+	-- 箱の形を滑らかにする（姿勢変化でのガタつき防止）。大きく跳んだら即追従
+	local geo = o.geo
+	if not geo or math.abs(cx - geo.cx) > 140 or math.abs(tsp.Y - geo.top) > 140 then
+		geo = { cx = cx, top = tsp.Y, bot = bsp.Y, w = w }
+		o.geo = geo
+	else
+		local k = 0.55
+		geo.cx = geo.cx + (cx - geo.cx) * k
+		geo.top = geo.top + (tsp.Y - geo.top) * k
+		geo.bot = geo.bot + (bsp.Y - geo.bot) * k
+		geo.w = geo.w + (w - geo.w) * k
+	end
+	cx, w = geo.cx, geo.w
+	h = geo.bot - geo.top
+	local topY, botY = geo.top, geo.bot
 
 	local col, pcls = BaseEspColor(p, isTgt)
 	local ve = R.visCache[p]
@@ -1630,10 +1755,11 @@ local function RenderEspPlayer(p, c, refPos, now)
 	if S.espDistFade then
 		alpha = alpha * math.clamp(1.15 - (distW / math.max(S.espMaxDist, 1)) * 0.55, 0.45, 1)
 	end
+	alpha = math.floor(alpha * 50 + 0.5) / 50
 	if S.espVisCol and visKnown and not visOk then col = DesatCol(col) end
 
 	UpdateBoneCache(o, char, now)
-	if o.draws.arrow then o.draws.arrow.Visible = false end
+	if o.draws.arrow then SetDraw(o.draws.arrow, "Visible", false) end
 
 	local hpVal = IsFinite(hum.Health) and hum.Health or 0
 	local maxHp = (IsFinite(hum.MaxHealth) and hum.MaxHealth > 0) and hum.MaxHealth or 0
@@ -1649,11 +1775,11 @@ local function RenderEspPlayer(p, c, refPos, now)
 	end
 
 	local pad = 2
-	local bx, by, bw, bh = cx - w / 2 - pad, tsp.Y - pad, w + pad * 2, h + pad * 2
-	DrawBoxElements(o.draws, cx, w, h, bx, by, bw, bh, tsp.Y, bsp.Y, col, alpha, isTgt)
-	DrawBarsAndDots(o, c, char, cx, h, tsp, bsp, bx, by, bh, frac, col, alpha, isTgt)
+	local bx, by, bw, bh = cx - w / 2 - pad, topY - pad, w + pad * 2, h + pad * 2
+	DrawBoxElements(o.draws, cx, w, h, bx, by, bw, bh, topY, botY, col, alpha, isTgt)
+	DrawBarsAndDots(o, c, char, cx, h, tsp, { Y = botY }, bx, by, bh, frac, col, alpha, isTgt)
 	DrawSkeleton(o, c, char, h, col, alpha, isTgt, visKnown, visOk, o.hpCol)
-	DrawLabels(o, p, pcls, cx, tsp.Y, bsp.Y, col, alpha, distW, hpVal)
+	DrawLabels(o, p, pcls, cx, topY, botY, col, alpha, distW, hpVal)
 	o.hidden = false
 end
 
@@ -1663,13 +1789,23 @@ local function RefreshESP()
 		return
 	end
 	local c = Cam()
-	if not c then return end
+	if not c then
+		for _, o in pairs(R.espObjs) do HideESP(o) end
+		return
+	end
 	local lc = CharOf(LocalPlayer)
 	local lroot = lc and RootOf(lc)
 	local refPos = lroot and lroot.Position or c.CFrame.Position
 	local now = os.clock()
 	for _, p in ipairs(PlayerList()) do
-		if p ~= LocalPlayer then RenderEspPlayer(p, c, refPos, now) end
+		if p ~= LocalPlayer then
+			local okP, errP = pcall(RenderEspPlayer, p, c, refPos, now)
+			if not okP then
+				LogErr("espPlayer", errP)
+				local o = R.espObjs[p]
+				if o then o.hidden = false HideESP(o) end
+			end
+		end
 	end
 end
 
@@ -1698,20 +1834,22 @@ local function FpsIsCharPart(d)
 	return false
 end
 
-local FX_CLASSES = { ParticleEmitter = true, Trail = true, Beam = true, Fire = true, Smoke = true, Sparkles = true }
-local DECAL_CLASSES = { Decal = true, Texture = true }
+local FPS_CLASSES = {
+	fx = { ParticleEmitter = true, Trail = true, Beam = true, Fire = true, Smoke = true, Sparkles = true },
+	dc = { Decal = true, Texture = true },
+}
 
 local function FpsTouch(d, ultra)
 	local ok, cls = pcall(function() return d.ClassName end)
 	if not ok or not cls then return end
-	if FX_CLASSES[cls] then
+	if FPS_CLASSES.fx[cls] then
 		if not FpsState.orig[d] then
 			local en = true
 			pcall(function() en = d.Enabled end)
 			FpsState.orig[d] = { k = "fx", e = en }
 		end
 		pcall(function() d.Enabled = false end)
-	elseif DECAL_CLASSES[cls] then
+	elseif FPS_CLASSES.dc[cls] then
 		if not FpsState.orig[d] then
 			local tr = 0
 			pcall(function() tr = d.Transparency end)
@@ -1754,6 +1892,7 @@ end
 
 local function FpsApply()
 	local on = S.fpsBoost
+	local litOk, terOk, qualOk = false, false, false
 	pcall(function()
 		if FpsState.lit == nil then
 			local fx = {}
@@ -1778,6 +1917,7 @@ local function FpsApply()
 			Lighting.FogEnd = FpsState.lit.fog
 			for fxo, en in pairs(FpsState.lit.fx) do pcall(function() fxo.Enabled = en end) end
 		end
+		litOk = true
 	end)
 
 	pcall(function()
@@ -1791,6 +1931,7 @@ local function FpsApply()
 		else
 			T.WaterReflectivity, T.WaterWaveSize, T.WaterWaveSpeed, T.Decoration = FpsState.ter.wr, FpsState.ter.ws, FpsState.ter.wsp, FpsState.ter.dec
 		end
+		terOk = true
 	end)
 
 	pcall(function()
@@ -1800,11 +1941,22 @@ local function FpsApply()
 		elseif FpsState.qual ~= nil then
 			settings().Rendering.QualityLevel = FpsState.qual
 		end
+		qualOk = true
 	end)
 
 	if on then
 		if not FpsState.orig then FpsState.orig = setmetatable({}, { __mode = "k" }) end
-		for _, d in ipairs(Workspace:GetDescendants()) do pcall(FpsTouch, d, S.fpsUltra) end
+		FpsState.scanGen = (FpsState.scanGen or 0) + 1
+		local gen = FpsState.scanGen
+		task.spawn(function()
+			local okD, descs = pcall(function() return Workspace:GetDescendants() end)
+			if not okD or not descs then return end
+			for i, d in ipairs(descs) do
+				if R.dead or not S.fpsBoost or FpsState.scanGen ~= gen then return end
+				pcall(FpsTouch, d, S.fpsUltra)
+				if i % 1500 == 0 then task.wait() end
+			end
+		end)
 		if not S.fpsUltra then FpsRestoreKind("pt") end
 		if not FpsState.conn then
 			FpsState.conn = Workspace.DescendantAdded:Connect(function(d)
@@ -1824,12 +1976,15 @@ local function FpsApply()
 			end)
 		end
 	else
+		FpsState.scanGen = (FpsState.scanGen or 0) + 1
 		Disc(FpsState.conn) FpsState.conn = nil
 		Disc(FpsState.litConn) FpsState.litConn = nil
 		FpsRestoreKind("fx")
 		FpsRestoreKind("dc")
 		FpsRestoreKind("pt")
-		FpsState.lit, FpsState.ter, FpsState.qual = nil, nil, nil
+		if litOk then FpsState.lit = nil end
+		if terOk then FpsState.ter = nil end
+		if qualOk then FpsState.qual = nil end
 	end
 end
 
@@ -1837,12 +1992,9 @@ local function FpsCapApply()
 	pcall(function()
 		if typeof(setfpscap) ~= "function" then return end
 		if S.fpsUnlock then
-			if FpsState.capPrev == nil then
-				FpsState.capPrev = 60
-				if typeof(getfpscap) == "function" then
-					local v = getfpscap()
-					if typeof(v) == "number" and v > 0 then FpsState.capPrev = v end
-				end
+			if FpsState.capPrev == nil and typeof(getfpscap) == "function" then
+				local v = getfpscap()
+				if typeof(v) == "number" and v > 0 and v < 1000 then FpsState.capPrev = v end
 			end
 			setfpscap(1000)
 		elseif FpsState.capPrev ~= nil then
@@ -1852,19 +2004,32 @@ local function FpsCapApply()
 	end)
 end
 
-local GuiParent = nil
-pcall(function() if typeof(gethui) == "function" then GuiParent = gethui() end end)
-if not GuiParent then pcall(function() GuiParent = game:GetService("CoreGui") end) end
-if not GuiParent then GuiParent = LocalPlayer:WaitForChild("PlayerGui", 10) end
+local GuiParent
+do
+	pcall(function() if typeof(gethui) == "function" then GuiParent = gethui() end end)
+	if not GuiParent then pcall(function() GuiParent = game:GetService("CoreGui") end) end
+	if not GuiParent then GuiParent = LocalPlayer:WaitForChild("PlayerGui", 10) end
+end
 
 local Overlay = Instance.new("ScreenGui")
+R.overlay = Overlay
 Overlay.Name = RName()
 Overlay.ResetOnSpawn = false
 Overlay.DisplayOrder = 40 + math.random(0, 8)
 Overlay.IgnoreGuiInset = true
 if typeof(protectgui) == "function" then pcall(protectgui, Overlay) end
-if not pcall(function() Overlay.Parent = GuiParent end) then
+pcall(function() Overlay.Parent = GuiParent end)
+if not Overlay.Parent then
 	pcall(function() Overlay.Parent = LocalPlayer:WaitForChild("PlayerGui", 10) end)
+end
+if not Overlay.Parent then
+	task.spawn(function()
+		local pg = nil
+		pcall(function() pg = LocalPlayer:WaitForChild("PlayerGui", 60) end)
+		if pg and not R.dead and not Overlay.Parent then
+			pcall(function() Overlay.Parent = pg end)
+		end
+	end)
 end
 
 local function Mk(class, props, parent)
@@ -1878,10 +2043,10 @@ end
 
 R.colWhite = Color3.fromRGB(255, 255, 255)
 R.colGreen = Color3.fromRGB(52, 211, 153)
-local FovRing = Mk("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false }, Overlay)
-Mk("UICorner", { CornerRadius = UDim.new(0.5, 0) }, FovRing)
-local FovStroke = Mk("UIStroke", { Color = R.colWhite, Thickness = 1.5, Transparency = 0.35 }, FovRing)
-local LineF = Mk("Frame", { AnchorPoint = Vector2.new(0, 0.5), BackgroundColor3 = R.colWhite, BackgroundTransparency = 0.3, BorderSizePixel = 0, Visible = false, Size = UDim2.new(0, 0, 0, 1) }, Overlay)
+R.fovRing = Mk("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false }, Overlay)
+Mk("UICorner", { CornerRadius = UDim.new(0.5, 0) }, R.fovRing)
+R.fovStroke = Mk("UIStroke", { Color = R.colWhite, Thickness = 1.5, Transparency = 0.35 }, R.fovRing)
+R.lineF = Mk("Frame", { AnchorPoint = Vector2.new(0, 0.5), BackgroundColor3 = R.colWhite, BackgroundTransparency = 0.3, BorderSizePixel = 0, Visible = false, Size = UDim2.new(0, 0, 0, 1) }, Overlay)
 R.fpsHud = Mk("TextLabel", { AnchorPoint = Vector2.new(0, 0), Position = UDim2.new(0, 10, 0, 10), Size = UDim2.new(0, 150, 0, 22), BackgroundTransparency = 1, BorderSizePixel = 0, TextColor3 = R.colWhite, TextSize = 15, TextXAlignment = Enum.TextXAlignment.Left, Visible = false, Text = "" }, Overlay)
 pcall(function() R.fpsHud.Font = Enum.Font.SourceSansBold end)
 R.errHud = Mk("TextLabel", { AnchorPoint = Vector2.new(0, 0), Position = UDim2.new(0, 10, 0, 36), Size = UDim2.new(0, 420, 0, 22), BackgroundTransparency = 1, BorderSizePixel = 0, TextColor3 = Color3.fromRGB(255, 120, 120), TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left, Visible = false, Text = "" }, Overlay)
@@ -1892,7 +2057,7 @@ do
 	local src = nil
 	for attempt = 1, 3 do
 		local okG, resG = pcall(function() return game:HttpGet(WINDUI_URL) end)
-		if okG and resG then src = resG break end
+		if okG and typeof(resG) == "string" and #resG > 100 and string.find(resG, "CreateWindow", 1, true) then src = resG break end
 		R.windErr = tostring(resG)
 		if attempt < 3 then task.wait(1) end
 	end
@@ -1907,7 +2072,7 @@ do
 	end
 	if not WindUI then LogErr("windui", R.windErr or "load failed") end
 end
-R.windUI = WindUI
+R.windUI = WindUI -- 外部（テスト等）参照用
 
 local function Notify(text)
 	if WindUI then
@@ -1928,16 +2093,33 @@ local CLAMPS = {
 	triggerCooldown = { 10, 1500 }, triggerRange = { 30, 600 }, stabRange = { 6, 30 },
 	spinSpeed = { 180, 3600 }, espMaxDist = { 50, 1500 }, aimJitter = { 0, 50 }, espSkelThick = { 1, 3 },
 }
+local OPTS = {
+	weaponMode = { { "自動", "Auto" }, { "刀", "Knife" }, { "銃", "Gun" } },
+	priority = { { "画面", "Screen" }, { "距離", "Distance" }, { "体力", "Health" } },
+	targetMode = { { "最も近い", "Closest" }, { "頭", "Head" }, { "胴体", "Torso" } },
+	espSkelMode = { { "体力", "Health" }, { "役割", "Role" }, { "固定", "Custom" } },
+	espBoxStyle = { { "通常", "Box" }, { "コーナー", "Corner" } },
+	theme = {
+		{ "Dark", "Dark" }, { "Indigo", "Indigo" }, { "Emerald", "Emerald" }, { "Rose", "Rose" },
+		{ "Amber", "Amber" }, { "Sky", "Sky" }, { "Midnight", "Midnight" }, { "Violet", "Violet" },
+	},
+	guiKey = { { "右Shift", "RightShift" }, { "Insert", "Insert" }, { "左Alt", "LeftAlt" }, { "右Ctrl", "RightControl" } },
+}
+local function EnumOf(opts)
+	local t = {}
+	for _, pr in ipairs(opts) do t[pr[2]] = true end
+	return t
+end
 local ENUMS = {
-	weaponMode = { Auto = true, Knife = true, Gun = true },
-	priority = { Screen = true, Distance = true, Health = true },
-	targetMode = { Closest = true, Head = true, Torso = true },
-	espColor = { Red = true, Green = true, Blue = true, Purple = true, White = true, Orange = true, Cyan = true, Pink = true },
-	espSkelMode = { Role = true, Health = true, Custom = true },
-	espSkelCol = { Red = true, Green = true, Blue = true, Purple = true, White = true, Orange = true, Cyan = true, Pink = true },
-	espBoxStyle = { Box = true, Corner = true },
-	theme = { Dark = true, Indigo = true, Emerald = true, Rose = true, Amber = true, Sky = true, Midnight = true, Violet = true },
-	guiKey = { RightShift = true, Insert = true, LeftAlt = true, RightControl = true },
+	weaponMode = EnumOf(OPTS.weaponMode),
+	priority = EnumOf(OPTS.priority),
+	targetMode = EnumOf(OPTS.targetMode),
+	espColor = COLOR_ENUM,
+	espSkelMode = EnumOf(OPTS.espSkelMode),
+	espSkelCol = COLOR_ENUM,
+	espBoxStyle = EnumOf(OPTS.espBoxStyle),
+	theme = EnumOf(OPTS.theme),
+	guiKey = EnumOf(OPTS.guiKey),
 }
 
 local function SanitizeConfig()
@@ -1953,18 +2135,22 @@ local function SanitizeConfig()
 	end
 end
 
+local ApplyGuiKey
 local function SyncRuntimeToConfig()
 	if R.guiSyncFns then for _, f in ipairs(R.guiSyncFns) do pcall(f) end end
 	if WindUI then pcall(function() WindUI:SetTheme(S.theme) end) end
 	pcall(FpsApply)
 	pcall(FpsCapApply)
 	if S.silent then pcall(InstallHooks) end
-	if R.windWindow then
-		pcall(function()
-			local kc = Enum.KeyCode[S.guiKey]
-			if kc and R.windWindow.SetToggleKey then R.windWindow:SetToggleKey(kc) end
-		end)
-	end
+	ApplyGuiKey(S.guiKey)
+end
+
+ApplyGuiKey = function(v)
+	if not R.windWindow then return end
+	pcall(function()
+		local kc = Enum.KeyCode[v]
+		if kc and R.windWindow.SetToggleKey then R.windWindow:SetToggleKey(kc) end
+	end)
 end
 
 local function SaveConfig()
@@ -1981,7 +2167,9 @@ end
 local function LoadConfig(silentLoad)
 	local ok = pcall(function()
 		if typeof(readfile) ~= "function" then error("no readfile") end
-		local data = HttpService:JSONDecode(readfile(CFG_FILE))
+		local raw = readfile(CFG_FILE)
+		if typeof(raw) ~= "string" or #raw > 65536 then error("config too large") end
+		local data = HttpService:JSONDecode(raw)
 		if typeof(data) == "table" then
 			for k, v in pairs(data) do
 				if S[k] ~= nil and typeof(S[k]) == typeof(v) then S[k] = v end
@@ -2001,13 +2189,18 @@ local function LoadConfig(silentLoad)
 end
 
 local function ApplyPreset()
-	local P = {
-		silent = true, fireGate = true, instantFire = true, wallCheck = true, teamCheck = true,
-		prediction = true, predSelect = true, fitRecent = true, partSurf = true, resolver = true,
-		esp = true, espChams = true, espSkeleton = true, espSkelOutline = true, espVisCol = true,
-		espDim = true, espDistFade = true, espHpSmooth = true, espArrows = true,
-		espName = true, espHealth = true, espDistance = true, showFov = true,
-	}
+	-- 推奨構成 = 初期値のうち下記を有効化（スケルトンだけ初期値と異なる）
+	local P = {}
+	for _, k in ipairs({
+		"silent", "fireGate", "instantFire", "wallCheck", "teamCheck",
+		"prediction", "predSelect", "fitRecent", "partSurf", "resolver",
+		"esp", "espChams", "espSkelOutline", "espVisCol",
+		"espDim", "espDistFade", "espHpSmooth", "espArrows",
+		"espName", "espHealth", "espDistance", "showFov",
+	}) do
+		P[k] = DEFAULTS[k]
+	end
+	P.espSkeleton = true
 	for k, v in pairs(P) do S[k] = v end
 	SanitizeConfig()
 	if R.guiSyncFns then for _, f in ipairs(R.guiSyncFns) do pcall(f) end end
@@ -2022,8 +2215,8 @@ local function ResetConfig()
 	Notify("初期設定に戻した")
 end
 
-local function BuildGui()
-	if not WindUI then return end
+local function BuildGuiInner()
+	if not WindUI or R.dead then return end
 	R.guiSyncFns = {}
 	local toggleKey = nil
 	pcall(function() toggleKey = Enum.KeyCode[S.guiKey] end)
@@ -2060,21 +2253,32 @@ local function BuildGui()
 	end
 	pcall(function() Window:Tag({ Title = VERSION, Icon = "flame", Color = Color3.fromHex("#1c1c1c"), Border = true }) end)
 
+	local function RegSync(fn)
+		R.guiSyncFns[#R.guiSyncFns + 1] = fn
+	end
+	local function RunCb(cb, v)
+		if cb then
+			local okCb, errCb = pcall(cb, v)
+			if not okCb then LogErr("guiCb", errCb) end
+		end
+	end
 	local function Tog(sec, title, desc, key, cb)
 		local el = sec:Toggle({ Title = title, Desc = desc, Value = S[key], Callback = function(v)
 			S[key] = v
-			if cb then cb(v) end
+			RunCb(cb, v)
 		end })
-		R.guiSyncFns[#R.guiSyncFns + 1] = function() if el and el.Set then pcall(function() el:Set(S[key], false) end) end end
+		RegSync(function() if el and el.Set then pcall(function() el:Set(S[key], false) end) end end)
 		return el
 	end
 	local function Sli(sec, title, desc, key, min, max, step, cb)
+		local range = CLAMPS[key]
+		if range then min, max = range[1], range[2] end
 		local el = sec:Slider({ Title = title, Desc = desc, Step = step, Value = { Min = min, Max = max, Default = S[key] }, Callback = function(v)
-			if typeof(v) ~= "number" or v ~= v then return end
-			S[key] = v
-			if cb then cb(v) end
+			if not IsFinite(v) then return end
+			S[key] = math.clamp(v, min, max)
+			RunCb(cb, S[key])
 		end })
-		R.guiSyncFns[#R.guiSyncFns + 1] = function() if el and el.Set then pcall(function() el:Set(S[key]) end) end end
+		RegSync(function() if el and el.Set then pcall(function() el:Set(S[key]) end) end end)
 		return el
 	end
 	local function Drop(sec, title, desc, key, pairsList, cb)
@@ -2084,14 +2288,14 @@ local function BuildGui()
 		end
 		local el = sec:Dropdown({ Title = title, Desc = desc, Values = values, Value = dispOf[S[key]] or values[1], Callback = function(d)
 			local v = valOf[d]
-			if v ~= nil then S[key] = v if cb then cb(v) end end
+			if v ~= nil then S[key] = v RunCb(cb, v) end
 		end })
-		R.guiSyncFns[#R.guiSyncFns + 1] = function()
+		RegSync(function()
 			if not el then return end
 			local disp = dispOf[S[key]] or values[1]
 			if el.Select then pcall(function() el:Select(disp) end)
 			elseif el.Set then pcall(function() el:Set(disp) end) end
-		end
+		end)
 		return el
 	end
 
@@ -2100,17 +2304,18 @@ local function BuildGui()
 	local TabESP = Window:Tab({ Title = "ESP", Icon = "eye", Border = true })
 	local TabSys = Window:Tab({ Title = "設定", Icon = "settings", Border = true })
 
+	local hookCb = hookCb
 	do
 		local sec = TabSilent:Section({ Title = "サイレントエイム" })
-		Tog(sec, "有効", "カメラを動かさず弾道だけを敵へ曲げる", "silent", function(v) if v then InstallHooks() end end)
-		Tog(sec, "Mouse.Hit / Target 曲げ", "ゲームがマウス座標を読む経路を書き換える（回転は保持）", "silentMouse", function(v) if v then InstallHooks() end end)
-		Tog(sec, "Raycast 系 曲げ", "Workspace のレイ判定の向きを書き換える", "silentRay", function(v) if v then InstallHooks() end end)
-		Tog(sec, "カメラレイ曲げ", "Camera の ScreenPointToRay 等の向きを書き換える", "silentCamRay", function(v) if v then InstallHooks() end end)
+		Tog(sec, "有効", "カメラを動かさず弾道だけを敵へ曲げる", "silent", hookCb)
+		Tog(sec, "Mouse.Hit / Target 曲げ", "ゲームがマウス座標を読む経路を書き換える（回転は保持）", "silentMouse", hookCb)
+		Tog(sec, "Raycast 系 曲げ", "Workspace のレイ判定の向きを書き換える", "silentRay", hookCb)
+		Tog(sec, "カメラレイ曲げ", "Camera の ScreenPointToRay 等の向きを書き換える", "silentCamRay", hookCb)
 		Tog(sec, "射撃中のみ曲げる", "撃っていない間は照準データを素通しする", "fireGate")
 
 		local sec2 = TabSilent:Section({ Title = "ターゲット" })
-		Drop(sec2, "狙う部位", "最も近い部位は大きい部位を少し優先して外しを減らす", "targetMode", { { "最も近い", "Closest" }, { "頭", "Head" }, { "胴体", "Torso" } })
-		Drop(sec2, "優先度", "複数いる時の選び方。体力は瀕死を優先", "priority", { { "画面", "Screen" }, { "距離", "Distance" }, { "体力", "Health" } })
+		Drop(sec2, "狙う部位", "最も近い部位は大きい部位を少し優先して外しを減らす", "targetMode", OPTS.targetMode)
+		Drop(sec2, "優先度", "複数いる時の選び方。体力は瀕死を優先", "priority", OPTS.priority)
 		Sli(sec2, "FOV", "この円の中の敵だけを狙う（px）", "fov", 40, 400, 5)
 		Sli(sec2, "最大距離", "これより遠い敵は狙わない（m）", "maxDist", 100, 1200, 25)
 		Sli(sec2, "命中率", "100 未満では一定割合で曲げない（%）", "hitChance", 10, 100, 5)
@@ -2130,7 +2335,7 @@ local function BuildGui()
 		Tog(sec3, "Ping 補正", "自分の Ping 分だけ予測を自動で伸ばす", "pingComp")
 		Tog(sec3, "リゾルバ", "敵の速度が急変したフレームは予測を抑え、ずらし・瞬間移動に外れにくくする", "resolver")
 		Sli(sec3, "ヒット位置ばらつき", "狙う点を部位の中で少しばらつかせる（%）", "aimJitter", 0, 50, 1)
-		Drop(sec3, "武器種別", "自動は装備中の武器で判定。予測の飛行時間が変わる", "weaponMode", { { "自動", "Auto" }, { "刀", "Knife" }, { "銃", "Gun" } })
+		Drop(sec3, "武器種別", "自動は装備中の武器で判定。予測の飛行時間が変わる", "weaponMode", OPTS.weaponMode)
 		Sli(sec3, "投げ速度", "刀の投げの速さ（studs/秒）。実測に合わせて調整", "knifeSpeed", 60, 300, 5)
 		Sli(sec3, "投げ落下補正", "投げの放物線落下をどれだけ上向きに補正するか（%）", "knifeDrop", 0, 100, 5)
 		Sli(sec3, "銃の到達時間", "銃弾の到達遅れとして予測に加える秒数", "gunTravel", 0, 0.15, 0.005)
@@ -2156,12 +2361,12 @@ local function BuildGui()
 		local sec = TabESP:Section({ Title = "ESP" })
 		Tog(sec, "有効", "敵の情報を壁越しに表示する（外部描画のみ・ゲーム内に何も置かない）", "esp")
 		Tog(sec, "ボックス", "体の枠を描く", "espChams")
-		Drop(sec, "ボックス形式", "通常は四角、コーナーは四隅だけ", "espBoxStyle", { { "通常", "Box" }, { "コーナー", "Corner" } })
+		Drop(sec, "ボックス形式", "通常は四角、コーナーは四隅だけ", "espBoxStyle", OPTS.espBoxStyle)
 		Tog(sec, "塗りつぶし", "ボックス内を薄く塗る", "espFill")
 		Tog(sec, "スケルトン", "骨格の線を描く", "espSkeleton")
 		Tog(sec, "スケルトン輪郭", "骨格の下に黒い輪郭を引いて、明るい背景でも骨格を見失わない", "espSkelOutline")
-		Drop(sec, "スケルトンの色", "体力=体力で色が変化 / 役割=ボックスと同じ色 / 固定=下で選んだ色", "espSkelMode", { { "体力", "Health" }, { "役割", "Role" }, { "固定", "Custom" } })
-		Drop(sec, "スケルトン固定色", "スケルトンの色を「固定」にした時の色", "espSkelCol", { { "赤", "Red" }, { "緑", "Green" }, { "青", "Blue" }, { "紫", "Purple" }, { "白", "White" }, { "橙", "Orange" }, { "水色", "Cyan" }, { "桃", "Pink" } })
+		Drop(sec, "スケルトンの色", "体力=体力で色が変化 / 役割=ボックスと同じ色 / 固定=下で選んだ色", "espSkelMode", OPTS.espSkelMode)
+		Drop(sec, "スケルトン固定色", "スケルトンの色を「固定」にした時の色", "espSkelCol", COLOR_OPTS)
 		Sli(sec, "スケルトンの太さ", "骨格の線の太さの倍率（距離でも自動で変わる）", "espSkelThick", 1, 3, 1)
 		Tog(sec, "関節ドット", "頭・両手・両足の関節に点を表示する", "espSkelJoints")
 		Tog(sec, "武器名表示", "距離表示に、敵が装備している武器名も出す", "espWeaponName")
@@ -2179,7 +2384,7 @@ local function BuildGui()
 		Tog(sec, "可視で色分け", "見えている敵は通常色、壁越しの敵はくすんだ色で表示する", "espVisCol")
 		Tog(sec, "距離フェード", "遠い敵ほど少し薄く表示して近くの敵を目立たせる", "espDistFade")
 		Tog(sec, "体力バーの滑らかさ", "体力バーの変化を滑らかにアニメーションする", "espHpSmooth")
-		Drop(sec, "ESP の色", "武器色分けがオフの時の色", "espColor", { { "赤", "Red" }, { "緑", "Green" }, { "青", "Blue" }, { "紫", "Purple" }, { "白", "White" }, { "橙", "Orange" }, { "水色", "Cyan" }, { "桃", "Pink" } })
+		Drop(sec, "ESP の色", "武器色分けがオフの時の色", "espColor", COLOR_OPTS)
 	end
 
 	do
@@ -2195,17 +2400,10 @@ local function BuildGui()
 		Tog(secS, "スピンボット", "自分の体を高速で回転させ続け、敵の狙いを外れさせる", "spinBot")
 		Sli(secS, "回転速度", "1秒あたりの回転角度（度）", "spinSpeed", 180, 3600, 60)
 		local sec2 = TabSys:Section({ Title = "テーマ・キー" })
-		Drop(sec2, "テーマ", "WindUI の配色テーマ", "theme", {
-			{ "Dark", "Dark" }, { "Indigo", "Indigo" }, { "Emerald", "Emerald" }, { "Rose", "Rose" },
-			{ "Amber", "Amber" }, { "Sky", "Sky" }, { "Midnight", "Midnight" }, { "Violet", "Violet" },
-		}, function(v) pcall(function() WindUI:SetTheme(v) end) end)
-		Drop(sec2, "GUI 開閉キー", "Insert は常に併用できる", "guiKey", {
-			{ "右Shift", "RightShift" }, { "Insert", "Insert" }, { "左Alt", "LeftAlt" }, { "右Ctrl", "RightControl" },
-		}, function(v)
-			pcall(function()
-				local kc = Enum.KeyCode[v]
-				if kc and Window.SetToggleKey then Window:SetToggleKey(kc) end
-			end)
+		Drop(sec2, "テーマ", "WindUI の配色テーマ", "theme", OPTS.theme,
+			function(v) pcall(function() WindUI:SetTheme(v) end) end)
+		Drop(sec2, "GUI 開閉キー", "Insert は常に併用できる", "guiKey", OPTS.guiKey, function(v)
+			ApplyGuiKey(v)
 		end)
 		local sec3 = TabSys:Section({ Title = "設定ファイル" })
 		sec3:Button({ Title = "設定を保存", Desc = "今の設定をファイルに保存する（値は自動で検証される）", Callback = SaveConfig })
@@ -2217,10 +2415,30 @@ local function BuildGui()
 	pcall(function() Window:SelectTab(1) end)
 end
 
+local function BuildGui()
+	local okG, errG = pcall(BuildGuiInner)
+	if not okG then
+		LogErr("buildGui", errG)
+		local win = R.windWindow
+		R.windWindow, R.guiSyncFns, R.statusPara, R.fpsPara = nil, nil, nil, nil
+		if win then pcall(function() win:Destroy() end) end
+	end
+end
+
 local function UpdateStatus()
-	local hookOk = R.hookMouse or R.hookRay
+	local hookTx
+	if typeof(hookmetamethod) ~= "function" then
+		hookTx = "フック不可"
+	elseif R.hookMouse and R.hookRay then
+		hookTx = "フック有効"
+	elseif R.hookMouse or R.hookRay then
+		hookTx = "フック一部のみ"
+	else
+		hookTx = "フック未確認"
+	end
 	local clsTx = R.myClass == "Knife" and "刀" or (R.myClass == "Gun" and "銃" or "素手")
-	local stx = (hookOk and "フック有効" or (typeof(hookmetamethod) == "function" and "フック未確認" or "フック不可")) .. "・" .. clsTx
+	local stx = hookTx .. "・" .. clsTx
+	if ErrState.last then stx = stx .. "・直近エラー: " .. ErrState.last end
 	if R.statusText ~= stx then
 		R.statusText = stx
 		if R.statusPara then pcall(function() R.statusPara:SetDesc(stx) end) end
@@ -2249,7 +2467,8 @@ local function SpinStep(dt)
 	local hum = HumOf(char)
 	local root = RootOf(char)
 	if not char or not root or (hum and hum.Sit) then return end
-	R.spinAng = (R.spinAng + math.rad(S.spinSpeed) * (dt or 0.016)) % (math.pi * 2)
+	local sdt = (IsFinite(dt) and dt > 0 and dt < 0.25) and dt or 0.016
+	R.spinAng = ((R.spinAng or 0) + math.rad(S.spinSpeed) * sdt) % (math.pi * 2)
 	pcall(function() root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, R.spinAng, 0) end)
 end
 
@@ -2259,7 +2478,7 @@ local function FindToolRemote(tool, kind)
 	if entry and entry[kind] ~= nil then
 		local rem = entry[kind]
 		if rem and rem.Parent then return rem end
-		if rem == false then return nil end
+		if rem == false and os.clock() - (entry[kind .. "At"] or 0) < 5 then return nil end
 	end
 	if not entry then entry = {} ToolRemCache[tool] = entry end
 	local found = nil
@@ -2273,6 +2492,7 @@ local function FindToolRemote(tool, kind)
 		end
 	end)
 	entry[kind] = found or false
+	entry[kind .. "At"] = os.clock()
 	return found
 end
 local function ThrowKnife(tool, now, markFired)
@@ -2301,6 +2521,14 @@ local function ThrowKnife(tool, now, markFired)
 			task.delay(hold, function() pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.E, false, game) end) end)
 		end)
 	end
+end
+
+local function VimClick(ap)
+	if not VIM then return end
+	pcall(function()
+		VIM:SendMouseButtonEvent(ap.X, ap.Y, 0, true, game, 0)
+		task.delay(0.03, function() pcall(function() VIM:SendMouseButtonEvent(ap.X, ap.Y, 0, false, game, 0) end) end)
+	end)
 end
 
 local function TriggerStep()
@@ -2355,10 +2583,7 @@ local function TriggerStep()
 					if VIM then pcall(function() VIM:SendTouchEvent(TOUCH_ID_FIRE, Enum.UserInputState.End.Value, ap.X, ap.Y) end) end
 				end)
 			else
-				pcall(function()
-					VIM:SendMouseButtonEvent(ap.X, ap.Y, 0, true, game, 0)
-					task.delay(0.03, function() pcall(function() VIM:SendMouseButtonEvent(ap.X, ap.Y, 0, false, game, 0) end) end)
-				end)
+				VimClick(ap)
 			end
 		end
 		task.delay(0.02, RestoreTouch)
@@ -2373,18 +2598,14 @@ local function TriggerStep()
 	elseif typeof(mouse1click) == "function" then
 		pcall(mouse1click)
 	elseif VIM then
-		local ap = R.aimPoint
-		pcall(function()
-			VIM:SendMouseButtonEvent(ap.X, ap.Y, 0, true, game, 0)
-			task.delay(0.03, function() pcall(function() VIM:SendMouseButtonEvent(ap.X, ap.Y, 0, false, game, 0) end) end)
-		end)
+		VimClick(R.aimPoint)
 	end
 end
 
 local function ClearPulsedTools()
 	for _, cn in pairs(R.pulsedConns) do Disc(cn) end
 	R.pulsedConns = setmetatable({}, { __mode = "k" })
-	R.pulsedTools = {}
+	R.pulsedTools = setmetatable({}, { __mode = "k" })
 end
 
 local function PulseTool(tool)
@@ -2405,7 +2626,7 @@ end
 local DiedConn = nil
 local function BindLocalCharacter(char)
 	ClearTarget()
-	VisFilterChar = nil
+	VisFilter.char = nil
 	Disc(DiedConn) DiedConn = nil
 	Disc(R.actChildConn) R.actChildConn = nil
 	Disc(R.actRemConn) R.actRemConn = nil
@@ -2442,14 +2663,20 @@ end
 pcall(function() R.touchOnly = UserInputService.TouchEnabled end)
 pcall(function()
 	Conn(UserInputService.LastInputTypeChanged:Connect(function(t)
-		if R.touchOnly and t ~= Enum.UserInputType.Touch then RestoreTouch() end
+		if t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.MouseButton1
+			or t == Enum.UserInputType.Keyboard then
+			if R.touchOnly then RestoreTouch(true) end
+			R.touchOnly = false
+		elseif R.touchOnly and t ~= Enum.UserInputType.Touch then
+			RestoreTouch()
+		end
 	end))
 end)
 
 Conn(UserInputService.InputBegan:Connect(function(input, gpe)
 	if input.UserInputType == Enum.UserInputType.Touch then R.touchOnly = true end
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or (input.UserInputType == Enum.UserInputType.Touch and gpe) then
-		R.inputs[input] = true
+	if (input.UserInputType == Enum.UserInputType.MouseButton1 and not gpe) or (input.UserInputType == Enum.UserInputType.Touch and gpe) then
+		R.inputs[input] = input.UserInputType
 		R.inputDown = true
 		R.inputStamp = os.clock()
 	end
@@ -2513,6 +2740,7 @@ Conn(RunService.RenderStepped:Connect(function(dt)
 				if ErrState.streak > 30 then
 					ErrState.pause = os.clock() + 2
 					ErrState.streak = 0
+					ClearTarget()
 				end
 			end
 		end
@@ -2534,18 +2762,18 @@ Conn(RunService.RenderStepped:Connect(function(dt)
 
 		local c = Cam()
 		R.camObj = c
-		FovRing.Visible = S.showFov and S.silent
-		if FovRing.Visible then
-			local effFov = S.fov * (R.part and 1.4 or 1)
+		R.fovRing.Visible = S.showFov and S.silent
+		if R.fovRing.Visible then
+			local effFov = S.fov * (R.part and K.FOV_HOLD or 1)
 			if OverlayState.ringX ~= R.aimPoint.X or OverlayState.ringY ~= R.aimPoint.Y or OverlayState.ringF ~= effFov then
 				OverlayState.ringX, OverlayState.ringY, OverlayState.ringF = R.aimPoint.X, R.aimPoint.Y, effFov
-				FovRing.Position = UDim2.new(0, R.aimPoint.X, 0, R.aimPoint.Y)
-				FovRing.Size = UDim2.new(0, effFov * 2, 0, effFov * 2)
+				R.fovRing.Position = UDim2.new(0, R.aimPoint.X, 0, R.aimPoint.Y)
+				R.fovRing.Size = UDim2.new(0, effFov * 2, 0, effFov * 2)
 			end
 			local wantCol = R.part and R.colGreen or R.colWhite
 			if OverlayState.ringCol ~= wantCol then
 				OverlayState.ringCol = wantCol
-				FovStroke.Color = wantCol
+				R.fovStroke.Color = wantCol
 			end
 		end
 
@@ -2553,15 +2781,15 @@ Conn(RunService.RenderStepped:Connect(function(dt)
 			local sp, on = c:WorldToViewportPoint(R.pos)
 			if on and sp.Z > 0 then
 				local diff = Vector2.new(sp.X, sp.Y) - R.aimPoint
-				LineF.Visible = true
-				LineF.Position = UDim2.new(0, R.aimPoint.X, 0, R.aimPoint.Y)
-				LineF.Size = UDim2.new(0, diff.Magnitude, 0, 1)
-				LineF.Rotation = math.deg(math.atan2(diff.Y, diff.X))
+				R.lineF.Visible = true
+				R.lineF.Position = UDim2.new(0, R.aimPoint.X, 0, R.aimPoint.Y)
+				R.lineF.Size = UDim2.new(0, diff.Magnitude, 0, 1)
+				R.lineF.Rotation = math.deg(math.atan2(diff.Y, diff.X))
 			else
-				LineF.Visible = false
+				R.lineF.Visible = false
 			end
 		else
-			LineF.Visible = false
+			R.lineF.Visible = false
 		end
 	end)
 	if not okFrame then LogErr("frame", errFrame) end
@@ -2575,7 +2803,7 @@ task.spawn(function()
 			local okS, errS = pcall(UpdateStatus)
 			if not okS then LogErr("status", errS) end
 
-			if S.silent and not (R.hookMouse and R.hookRay) and typeof(hookmetamethod) == "function" and os.clock() - AimState.hookRetryAt > 2 then
+			if S.silent and ((S.silentMouse and not R.hookMouse) or ((S.silentRay or S.silentCamRay) and not R.hookRay)) and typeof(hookmetamethod) == "function" and os.clock() - AimState.hookRetryAt > 2 then
 				AimState.hookRetryAt = os.clock()
 				local okHr, errHr = pcall(InstallHooks)
 				if not okHr then LogErr("hookRetry", errHr) end
@@ -2592,8 +2820,8 @@ task.spawn(function()
 							if pm2 then
 								pcall(function() pm2:Disable() end)
 								task.wait(0.05)
-								if R.dead then return end
 								if not pcall(function() pm2:Enable() end) then TouchState.pmCache = nil end
+								if R.dead then return end
 							end
 							TouchState.restoreAt = nil
 							RestoreTouch(true)
@@ -2606,13 +2834,34 @@ task.spawn(function()
 				end
 			end
 
-			if R.inputDown and os.clock() - R.inputStamp > 3 then
-				R.inputs = {}
-				R.inputDown = false
+			if R.inputDown then
+				local held = os.clock() - R.inputStamp
+				local stale = held > 10
+				if not stale and held > 3 then
+					stale = true
+					for _, t in pairs(R.inputs) do
+						if t == Enum.UserInputType.Touch then stale = false break end
+					end
+					if stale then
+						local okP, pressed = pcall(function()
+							return UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+						end)
+						if okP and pressed then stale = false R.inputStamp = os.clock() end
+					end
+				end
+				if stale then
+					R.inputs = {}
+					R.inputDown = false
+				end
 			end
 			if tick % 3 == 0 then
 				local okC, errC = pcall(RefreshClasses)
 				if not okC then LogErr("classes", errC) end
+				if R.charDead and not DiedConn then
+					local lc2 = CharOf(LocalPlayer)
+					local hum2 = HumOf(lc2)
+					if lc2 and hum2 and hum2.Health > 0 then BindLocalCharacter(lc2) end
+				end
 			end
 		end)
 		if not okLoop then LogErr("loop", errLoop) end
@@ -2622,7 +2871,7 @@ end)
 
 local function WatchPlayer(p)
 	if p == LocalPlayer then return end
-	CharConn(p, p.CharacterAdded:Connect(function() ClearPlayerCaches(p) end))
+	CharConn(p, p.CharacterAdded:Connect(function() ClearPlayerCaches(p) FpsState.charAt = 0 end))
 end
 
 for _, p in ipairs(Players:GetPlayers()) do WatchPlayer(p) end
@@ -2639,13 +2888,14 @@ end))
 pcall(function()
 	Conn(Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
 		R.camObj = Workspace.CurrentCamera
-		VisFilterCam = nil
+		VisFilter.cam = nil
 	end))
 end)
 Conn(LocalPlayer.CharacterAdded:Connect(function(char)
+	FpsState.charAt = 0
 	task.spawn(function()
 		task.wait(0.1)
-		if not R.dead then BindLocalCharacter(char) end
+		if not R.dead and CharOf(LocalPlayer) == char then BindLocalCharacter(char) end
 	end)
 end))
 
@@ -2656,7 +2906,7 @@ local function Unload()
 	R.dead = true
 	if CTL.Key then Env[CTL.Key] = nil end
 
-	S.silent, S.esp, S.spinBot, S.fpsBoost, S.fpsUnlock = false, false, false, false, false
+	S.silent, S.esp, S.spinBot, S.fpsBoost, S.fpsUnlock, S.trigger, S.multiFire = false, false, false, false, false, false, false
 	pcall(FpsApply)
 	pcall(FpsCapApply)
 
@@ -2677,8 +2927,7 @@ local function Unload()
 
 	ClearTarget()
 	R.camObj = nil
-	R.classCache, R.velCache, R.visCache, R.bboxCache = {}, {}, {}, {}
-	R.partsCache, R.teamCache, R.classTool, R.className = {}, {}, {}, {}
+	for _, name in ipairs(PLAYER_CACHES) do R[name] = {} end
 	R.rootCache = setmetatable({}, { __mode = "k" })
 	R.stickyEnt, R.inputs, R.jitter, R.playerList, R.multiCurP = {}, {}, nil, nil, nil
 	AimState.tsTool, AimState.hiddenFolder = nil, nil
@@ -2688,12 +2937,13 @@ local function Unload()
 	local win = R.windWindow
 	R.fpsHud, R.errHud, R.windWindow, R.statusPara, R.fpsPara, R.guiSyncFns = nil, nil, nil, nil, nil, nil
 	CandBuf, CommitSt = {}, {}
-	VisFilterChar, VisFilterCam = nil, nil
+	VisFilter.char, VisFilter.cam = nil, nil
 	VisParams.FilterDescendantsInstances = {}
 
-	pcall(function() FovRing.Visible = false LineF.Visible = false end)
+	pcall(function() R.fovRing.Visible = false R.lineF.Visible = false end)
 	pcall(function() if win then win:Destroy() end end)
 	pcall(function() Overlay:Destroy() end)
+	R.overlay = nil
 end
 CTL.Unload = Unload
 
@@ -2703,15 +2953,21 @@ local function InitStep(tag, fn)
 	return ok
 end
 
-InitStep("config", function() LoadConfig(true) end)
-InitStep("gui", BuildGui)
-if S.silent then InitStep("hooks", InstallHooks) end
-if S.fpsBoost then InitStep("fps", FpsApply) end
-if S.fpsUnlock then InitStep("fpscap", FpsCapApply) end
-InitStep("classes", RefreshClasses)
-InitStep("bind", function()
-	local char = CharOf(LocalPlayer)
-	if char then BindLocalCharacter(char) end
-end)
-InitStep("status", UpdateStatus)
-Notify(WindUI and "読み込み完了" or ("GUIを作れなかった（" .. tostring(R.windErr or "読み込み失敗") .. "）"))
+if not R.dead then
+	InitStep("config", function() LoadConfig(true) end)
+	if not R.dead then InitStep("gui", BuildGui) end
+	if not R.dead and S.silent then InitStep("hooks", InstallHooks) end
+	if not R.dead and S.fpsBoost then InitStep("fps", FpsApply) end
+	if not R.dead and S.fpsUnlock then InitStep("fpscap", FpsCapApply) end
+	if not R.dead then InitStep("classes", RefreshClasses) end
+	if not R.dead then
+		InitStep("bind", function()
+			local char = CharOf(LocalPlayer)
+			if char then BindLocalCharacter(char) end
+		end)
+	end
+	if not R.dead then InitStep("status", UpdateStatus) end
+	if not R.dead then
+		Notify(WindUI and "読み込み完了" or ("GUIを作れなかった（" .. tostring(R.windErr or "読み込み失敗") .. "）"))
+	end
+end
