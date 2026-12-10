@@ -36,7 +36,7 @@ if not LocalPlayer then return end
 local Mouse = nil
 pcall(function() Mouse = LocalPlayer:GetMouse() end)
 
-local VERSION = "v23.4"
+local VERSION = "v23.5"
 local CFG_FILE = "settings_cache.json"
 local WINDUI_URL = "https://raw.githubusercontent.com/Footagesus/WindUI/d2c9bac5f96f997418d680d19cb759892542e492/dist/main.lua"
 local TOUCH_ID_CORNER = 91237
@@ -276,6 +276,8 @@ end
 
 local function ToolClass(tool)
 	if not tool or not tool:IsA("Tool") then return nil end
+	if tool.Name == "Knife" then return "Knife" end
+	if tool.Name == "Gun" then return "Gun" end
 	if NameHas(tool.Name, TOOL_WORDS.knife) then return "Knife" end
 	if NameHas(tool.Name, TOOL_WORDS.gun) then return "Gun" end
 	for _, ch in ipairs(tool:GetChildren()) do
@@ -498,6 +500,11 @@ local function VelTrack(p, root)
 	local vel = rawFit * fitW + raw * (1 - fitW)
 	local acc = Vector3.new(ax, ay, az)
 	if vel.Magnitude > 320 then vel = raw end
+	local hv = math.sqrt(vel.X * vel.X + vel.Z * vel.Z)
+	if hv > 60 then
+		local sc = 60 / hv
+		vel = Vector3.new(vel.X * sc, vel.Y, vel.Z * sc)
+	end
 	if acc.Magnitude > 400 then acc = acc.Unit * 400 end
 	if S.resolver then
 		local rd = vel - e.vel
@@ -1718,6 +1725,34 @@ local function DrawLabels(o, p, pcls, cx, tspY, bspY, col, alpha, distW, hpVal)
 	end
 end
 
+local BODY_PARTS = {
+	"Head", "UpperTorso", "LowerTorso", "HumanoidRootPart",
+	"LeftUpperArm", "RightUpperArm", "LeftLowerArm", "RightLowerArm",
+	"LeftHand", "RightHand", "LeftUpperLeg", "RightUpperLeg",
+	"LeftLowerLeg", "RightLowerLeg", "LeftFoot", "RightFoot",
+}
+local function BodyBox(char, root, now)
+	local minY, maxY, found = math.huge, -math.huge, 0
+	local minX, maxX, minZ, maxZ = math.huge, -math.huge, math.huge, -math.huge
+	for _, name in ipairs(BODY_PARTS) do
+		local part = char:FindFirstChild(name)
+		if part and part:IsA("BasePart") then
+			local pos, half = part.Position, part.Size.Y / 2
+			if pos.Y - half < minY then minY = pos.Y - half end
+			if pos.Y + half > maxY then maxY = pos.Y + half end
+			if pos.X < minX then minX = pos.X end
+			if pos.X > maxX then maxX = pos.X end
+			if pos.Z < minZ then minZ = pos.Z end
+			if pos.Z > maxZ then maxZ = pos.Z end
+			found = found + 1
+		end
+	end
+	if found < 3 or maxY <= minY then return nil end
+	local size = Vector3.new(math.max(maxX - minX + 1, 1.6), maxY - minY, math.max(maxZ - minZ + 1, 1.2))
+	local center = Vector3.new((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2)
+	return { char = char, size = size, off = root.CFrame:ToObjectSpace(CFrame.new(center)), at = now }
+end
+
 local function RenderEspPlayer(p, c, refPos, now)
 	local o = R.espObjs[p]
 	local char, hum, root = IsValidTarget(p, false)
@@ -1735,8 +1770,11 @@ local function RenderEspPlayer(p, c, refPos, now)
 
 	local bc = R.bboxCache[p]
 	if not bc or bc.char ~= char or now - bc.at > 0.35 then
-		local okB, cf, size = pcall(function() return char:GetBoundingBox() end)
-		bc = (okB and cf) and { char = char, size = size, off = root.CFrame:ToObjectSpace(cf), at = now } or nil
+		bc = BodyBox(char, root, now)
+		if not bc then
+			local okB, cf, size = pcall(function() return char:GetBoundingBox() end)
+			bc = (okB and cf) and { char = char, size = size, off = root.CFrame:ToObjectSpace(cf), at = now } or nil
+		end
 		R.bboxCache[p] = bc
 	end
 	if not bc then
