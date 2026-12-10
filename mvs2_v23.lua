@@ -1,8 +1,12 @@
 local Env = (typeof(getgenv) == "function" and getgenv()) or _G
+local prevInst = {}
 for _, v in pairs(Env) do
 	if typeof(v) == "table" and typeof(v.Settings) == "table" and typeof(v.Runtime) == "table" and typeof(v.Key) == "string" and not v.Runtime.dead then
-		if v.Unload then pcall(v.Unload) end
+		prevInst[#prevInst + 1] = v
 	end
+end
+for _, v in ipairs(prevInst) do
+	if v.Unload then pcall(v.Unload) end
 end
 
 local function CRef(x)
@@ -36,7 +40,7 @@ if not LocalPlayer then return end
 local Mouse = nil
 pcall(function() Mouse = LocalPlayer:GetMouse() end)
 
-local VERSION = "v23.6"
+local VERSION = "v23.7"
 local CFG_FILE = "settings_cache.json"
 local WINDUI_URL = "https://raw.githubusercontent.com/Footagesus/WindUI/d2c9bac5f96f997418d680d19cb759892542e492/dist/main.lua"
 local TOUCH_ID_CORNER = 91237
@@ -85,7 +89,7 @@ local R = {
 	conns = {}, charConns = {}, pulsedTools = setmetatable({}, { __mode = "k" }), pulsedConns = setmetatable({}, { __mode = "k" }),
 	dtEma = 1 / 60, fpsNow = 60, loadTier = 0, visTtl = 0.1, rayMax = 4, tickId = 0,
 	camObj = Workspace.CurrentCamera, spinAng = 0,
-	guiSyncFns = nil, windWindow = nil, windUI = nil, windErr = nil, guiOpen = false,
+	guiSyncFns = nil, windWindow = nil, windUI = nil, windErr = nil, guiOpen = false, guiOk = false,
 	colWhite = nil, colGreen = nil, actChildConn = nil, actRemConn = nil, overlay = nil,
 	fovRing = nil, fovStroke = nil, lineF = nil,
 	myChar = nil, errHudN = 0,
@@ -681,7 +685,8 @@ local function Visible(p, part, char)
 		return e.v
 	end
 	if RayBudget.n >= R.rayMax then
-		return e and e.v or false
+		if e and e.part == part and now - e.at < 0.3 then return e.v end
+		return false
 	end
 	local c = Cam()
 	if not c then return true end
@@ -830,11 +835,12 @@ end
 
 local function CommitTgt(e, lax)
 	local st = CommitSt
+	local savedVel = R.predVel
 	local pred, fovPos = Predict(e.p, e.part, e.char, true)
 	local sp, on, dist = Project(st.c, fovPos, st.aim)
-	if sp.Z <= 0 or not on then return false end
+	if sp.Z <= 0 or not on then R.predVel = savedVel return false end
 	local lim = lax and (st.fovLim * K.FOV_HOLD) or st.fovLim
-	if dist > lim then return false end
+	if dist > lim then R.predVel = savedVel return false end
 	SetTargetState(e.p, e.part, pred, e.key)
 	st.done = true
 	return true
@@ -874,7 +880,7 @@ local function FireAcquire()
 				local sp, on, d = Project(c, part.Position, aim)
 				local pdist = (part.Position - camPos).Magnitude
 				if on and sp.Z > 0 and d <= wide and pdist <= S.maxDist then
-					local key = d - (PART_BONUS[part.Name] or 0) + pdist * 0.001
+					local key = d - (PART_BONUS[part.Name] or 0) * (pdist > 90 and math.max(90 / pdist, 0.45) or 1) + pdist * 0.001
 					if key < bestKey then
 						bestKey = key
 						bestPart = part
@@ -945,7 +951,8 @@ local function TryStickyTarget(c, aim, camPos, distLim)
 	for _, part in ipairs(PartsFor(R.target, char)) do
 		local sp2, on2, d2 = Project(c, part.Position, aim)
 		if on2 and sp2.Z > 0 and d2 <= S.fov * K.FOV_HOLD then
-			local k2 = d2 - (PART_BONUS[part.Name] or 0)
+			local pd2 = (part.Position - camPos).Magnitude
+			local k2 = d2 - (PART_BONUS[part.Name] or 0) * (pd2 > 90 and math.max(90 / pd2, 0.45) or 1)
 			if farS and IsTorsoPart(part.Name) then k2 = k2 - K.FAR_BONUS end
 			if k2 < bestKey then bestKey, bestPart = k2, part end
 		end
@@ -1010,16 +1017,29 @@ local function SelectTarget()
 			if KeepCurrent(true) then return end
 		end
 		-- 見えている敵の中で、最後に撃ってから一番時間が経った敵を優先（全員に均等に回る）
+		-- 撃てないまま固定が切れた敵は除外して回転を止めない。レイ予算は発射判定用に1つ残す
+		local stallP = nil
+		if n > 1 and R.multiCurP and R.multiSince and now - R.multiSince >= 0.5
+			and (R.multiShotAt[R.multiCurP] or 0) < R.multiSince then
+			stallP = R.multiCurP
+		end
 		local bestE, bestShot = nil, math.huge
-		for i = 1, math.min(n, 6) do
+		for i = 1, n do
 			local e = CandBuf[i]
-			if Visible(e.p, e.part, e.char) then
-				local shotAt = R.multiShotAt[e.p] or 0
-				if shotAt < bestShot then bestShot, bestE = shotAt, e end
+			local shotAt = R.multiShotAt[e.p] or 0
+			if e.p ~= stallP and shotAt < bestShot then
+				local ve = R.visCache[e.p]
+				local vis = nil
+				if ve and ve.part == e.part and now - ve.at < R.visTtl then
+					vis = ve.v
+				elseif RayBudget.n < R.rayMax - 1 then
+					vis = Visible(e.p, e.part, e.char)
+				end
+				if vis then bestShot, bestE = shotAt, e end
 			end
 		end
 		if bestE and TryCommitVisible(bestE) then
-			if R.multiCurP ~= bestE.p then R.multiSince = now end
+			R.multiSince = now
 			R.multiCurP = bestE.p
 			return
 		end
@@ -1030,7 +1050,7 @@ local function SelectTarget()
 		for k = 0, n - 1 do
 			local e = CandBuf[(start - 1 + k) % n + 1]
 			if TryCommitVisible(e) then
-				if R.multiCurP ~= e.p then R.multiSince = now end
+				R.multiSince = now
 				R.multiCurP = e.p
 				return
 			end
@@ -1104,7 +1124,7 @@ local function SilentReady()
 	if os.clock() <= ErrState.pause then return false end
 	if S.wallCheck and R.target then
 		local ve = R.visCache[R.target]
-		if ve and ve.part == R.part and not ve.v and os.clock() - ve.at < 0.15 then return false end
+		if ve and ve.part == R.part and not ve.v and os.clock() - ve.at < 0.15 and (R.part.Position - ve.pos).Magnitude < 1.75 then return false end
 	end
 	if S.fireGate and not IsFiring() then return false end
 	return BendAllowed() and RollChance()
@@ -1191,6 +1211,7 @@ end
 
 local function MouseIndexHook(self, key, oldIndex)
 	if self ~= Mouse or R.dead or not S.silent or not S.silentMouse then return oldIndex(self, key) end
+	if R.part and not R.part.Parent then return oldIndex(self, key) end
 	if key ~= "Hit" and key ~= "Target" and key ~= "UnitRay" then return oldIndex(self, key) end
 	if not CallerIsGame() or not SilentReady() then return oldIndex(self, key) end
 
@@ -1217,6 +1238,7 @@ end
 
 local function NamecallHook(self, oldName, ...)
 	if R.dead or R.selfRay or not S.silent then return oldName(self, ...) end
+	if R.part and not R.part.Parent then return oldName(self, ...) end
 	local isWs = (self == Workspace)
 	local isCam = (not isWs) and (self == (R.camObj or Workspace.CurrentCamera))
 	if not isWs and not isCam then return oldName(self, ...) end
@@ -1540,6 +1562,7 @@ local function UpdateBoneCache(o, char, now)
 		if pb and not seen[pb] then seen[pb] = true bl[#bl + 1] = pb end
 	end
 	o.boneParts, o.boneList, o.bonePartial = bp, bl, partial
+	o.projP, o.projOn = {}, {}
 	o.headPart = PartOf(char, "Head")
 	if not o.projP then o.projP, o.projOn = {}, {} end
 end
@@ -1766,23 +1789,30 @@ local BODY_PARTS = {
 }
 local function BodyBox(char, root, now)
 	local minY, maxY, found = math.huge, -math.huge, 0
-	local minX, maxX, minZ, maxZ = math.huge, -math.huge, math.huge, -math.huge
+	local minR, maxR, minL, maxL = math.huge, -math.huge, math.huge, -math.huge
+	local right, look, rootPos = root.CFrame.RightVector, root.CFrame.LookVector, root.Position
 	for _, name in ipairs(BODY_PARTS) do
 		local part = char:FindFirstChild(name)
 		if part and part:IsA("BasePart") then
 			local pos, half = part.Position, part.Size.Y / 2
 			if pos.Y - half < minY then minY = pos.Y - half end
 			if pos.Y + half > maxY then maxY = pos.Y + half end
-			if pos.X < minX then minX = pos.X end
-			if pos.X > maxX then maxX = pos.X end
-			if pos.Z < minZ then minZ = pos.Z end
-			if pos.Z > maxZ then maxZ = pos.Z end
+			local rel = pos - rootPos
+			local rx, lz = rel:Dot(right), rel:Dot(look)
+			if rx < minR then minR = rx end
+			if rx > maxR then maxR = rx end
+			if lz < minL then minL = lz end
+			if lz > maxL then maxL = lz end
 			found = found + 1
 		end
 	end
 	if found < 3 or maxY <= minY then return nil end
-	local size = Vector3.new(math.max(maxX - minX + 1, 1.6), maxY - minY, math.max(maxZ - minZ + 1, 1.2))
-	local center = Vector3.new((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2)
+	local size = Vector3.new(math.max(maxR - minR + 1, 1.6), maxY - minY, math.max(maxL - minL + 1, 1.2))
+	local midR, midL = (minR + maxR) / 2, (minL + maxL) / 2
+	local center = Vector3.new(
+		rootPos.X + right.X * midR + look.X * midL,
+		(minY + maxY) / 2,
+		rootPos.Z + right.Z * midR + look.Z * midL)
 	return { char = char, size = size, off = root.CFrame:ToObjectSpace(CFrame.new(center)), at = now }
 end
 
@@ -2006,10 +2036,11 @@ local function FpsRestoreKind(kind)
 	for _, d in ipairs(keys) do
 		local o = FpsState.orig[d]
 		if o then
-			if kind == "fx" then pcall(function() d.Enabled = o.e end)
-			elseif kind == "dc" then pcall(function() d.Transparency = o.t end)
-			elseif kind == "pt" then pcall(function() d.Material = o.m d.Reflectance = o.r end) end
-			FpsState.orig[d] = nil
+			local okR = false
+			if kind == "fx" then okR = pcall(function() d.Enabled = o.e end)
+			elseif kind == "dc" then okR = pcall(function() d.Transparency = o.t end)
+			elseif kind == "pt" then okR = pcall(function() d.Material = o.m d.Reflectance = o.r end) end
+			if okR then FpsState.orig[d] = nil end
 		end
 	end
 end
@@ -2132,7 +2163,7 @@ local GuiParent
 do
 	pcall(function() if typeof(gethui) == "function" then GuiParent = gethui() end end)
 	if not GuiParent then pcall(function() GuiParent = game:GetService("CoreGui") end) end
-	if not GuiParent then GuiParent = LocalPlayer:WaitForChild("PlayerGui", 10) end
+	if not GuiParent then pcall(function() GuiParent = LocalPlayer:WaitForChild("PlayerGui", 10) end) end
 end
 
 local Overlay = Instance.new("ScreenGui")
@@ -2144,7 +2175,7 @@ Overlay.IgnoreGuiInset = true
 if typeof(protectgui) == "function" then pcall(protectgui, Overlay) end
 pcall(function() Overlay.Parent = GuiParent end)
 if not Overlay.Parent then
-	pcall(function() Overlay.Parent = LocalPlayer:WaitForChild("PlayerGui", 10) end)
+	pcall(function() Overlay.Parent = LocalPlayer:WaitForChild("PlayerGui", 5) end)
 end
 if not Overlay.Parent then
 	task.spawn(function()
@@ -2434,7 +2465,7 @@ local function BuildGuiInner()
 	local TabESP = Window:Tab({ Title = "ESP", Icon = "eye", Border = true })
 	local TabSys = Window:Tab({ Title = "設定", Icon = "settings", Border = true })
 
-	local hookCb = hookCb
+	local hookCb = function() pcall(InstallHooks) end
 	do
 		local sec = TabSilent:Section({ Title = "サイレントエイム" })
 		Tog(sec, "有効", "カメラを動かさず弾道だけを敵へ曲げる", "silent", hookCb)
@@ -2547,6 +2578,7 @@ end
 
 local function BuildGui()
 	local okG, errG = pcall(BuildGuiInner)
+	R.guiOk = okG
 	if not okG then
 		LogErr("buildGui", errG)
 		local win = R.windWindow
@@ -2826,12 +2858,16 @@ Conn(UserInputService.InputBegan:Connect(function(input, gpe)
 	end
 end))
 
-Conn(UserInputService.InputEnded:Connect(function(input)
+local function InputReleased(input)
 	if R.inputs[input] then
 		R.inputs[input] = nil
 		if not next(R.inputs) then R.inputDown = false end
 	end
-end))
+end
+Conn(UserInputService.InputEnded:Connect(InputReleased))
+pcall(function()
+	Conn(UserInputService.InputCancelled:Connect(InputReleased))
+end)
 pcall(function()
 	Conn(UserInputService.WindowFocusReleased:Connect(function()
 		R.inputs = {}
@@ -3115,6 +3151,6 @@ if not R.dead then
 	end
 	if not R.dead then InitStep("status", UpdateStatus) end
 	if not R.dead then
-		Notify(WindUI and "読み込み完了" or ("GUIを作れなかった（" .. tostring(R.windErr or "読み込み失敗") .. "）"))
+		Notify((WindUI and R.guiOk) and "読み込み完了" or ("GUIを作れなかった（" .. tostring(R.windErr or "作成失敗") .. "）"))
 	end
 end
