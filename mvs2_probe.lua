@@ -1,4 +1,4 @@
--- mvs2_probe v2 : Murderers vs Sheriffs 2 内部構造ダンプ
+-- mvs2_probe v3 : Murderers vs Sheriffs 2 内部構造ダンプ
 -- 読むだけ。ゲーム側の値は一切書き換えない(リモート監視も素通し)。
 -- 使い方: 実行 → 全ダンプ → 撃つ/投げる等を試す → 保存 → 出たファイルを送る
 
@@ -697,6 +697,26 @@ function F.copy()
 	end
 end
 
+function F.auto()
+	if S.busy then return end
+	task.spawn(function()
+		local function waitIdle()
+			local t0 = os.clock()
+			while S.busy and os.clock() - t0 < 900 do task.wait(0.25) end
+		end
+		F.add("######## 全部自動 開始 " .. os.date("%H:%M:%S") .. " ########")
+		if S.status then S.status.Text = "自動実行中…終わるまで待って" end
+		F.fullDump() waitIdle()
+		F.modules() waitIdle()
+		F.gc() waitIdle()
+		F.add("######## 全部自動: ダンプ/モジュール/GC完了。保存する ########")
+		F.save()
+		F.setSpy(true)
+		F.add("######## 全部自動 完了。監視ONのまま撃つ/投げる/リロード/武器切替して、最後に保存を押して ########")
+		if S.status then S.status.Text = "自動完了・保存済み。監視ON→撃つ/投げる/リロード→保存" end
+	end)
+end
+
 -- ---------- UI ----------
 local gui = Instance.new("ScreenGui")
 gui.Name = "mvs2probe"
@@ -707,7 +727,7 @@ pcall(function() parent = LP:WaitForChild("PlayerGui", 5) end)
 gui.Parent = parent or game:GetService("CoreGui")
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(300, 190)
+frame.Size = UDim2.fromOffset(300, 238)
 frame.Position = UDim2.new(0.5, -150, 0, 70)
 frame.BackgroundColor3 = Color3.fromRGB(12, 12, 16)
 frame.BackgroundTransparency = 0.12
@@ -730,7 +750,7 @@ S.status = Instance.new("TextLabel")
 S.status.Size = UDim2.new(1, -16, 0, 34)
 S.status.Position = UDim2.fromOffset(8, 30)
 S.status.BackgroundTransparency = 1
-S.status.Text = "全ダンプ押して。監視ONで撃つと送信内容が残る"
+S.status.Text = "「全部自動」を1回押すだけ。終わったら撃つ/投げる→保存"
 S.status.TextColor3 = Color3.fromRGB(180, 190, 210)
 S.status.Font = Enum.Font.BuilderSans
 S.status.TextSize = 12
@@ -738,6 +758,7 @@ S.status.TextWrapped = true
 S.status.Parent = frame
 
 local defs = {
+	{ "全部自動", F.auto },
 	{ "全ダンプ", F.fullDump },
 	{ "リモート監視", function() F.setSpy(not S.spy) end },
 	{ "モジュール", F.modules },
@@ -761,7 +782,7 @@ for i, d in ipairs(defs) do
 	local c = Instance.new("UICorner")
 	c.CornerRadius = UDim.new(0, 10)
 	c.Parent = b
-	if i == 2 then S.spyBtn = b end
+	if i == 3 then S.spyBtn = b end
 	b.Activated:Connect(function()
 		local ok, err = pcall(d[2])
 		if not ok then
@@ -811,7 +832,7 @@ game:GetService("UserInputService").InputEnded:Connect(function(input)
 end)
 title.Active = true
 
-F.add("mvs2_probe v2 起動 " .. os.date("%Y-%m-%d %H:%M:%S"))
+F.add("mvs2_probe v3 起動 " .. os.date("%Y-%m-%d %H:%M:%S"))
 if game.PlaceId ~= 13429790955 then
 	F.add("注意: PlaceId=" .. game.PlaceId .. " (本家は13429790955。サブプレイスかも)")
 end
