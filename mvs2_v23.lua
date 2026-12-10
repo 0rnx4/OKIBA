@@ -36,7 +36,7 @@ if not LocalPlayer then return end
 local Mouse = nil
 pcall(function() Mouse = LocalPlayer:GetMouse() end)
 
-local VERSION = "v23.2"
+local VERSION = "v23.3"
 local CFG_FILE = "settings_cache.json"
 local WINDUI_URL = "https://raw.githubusercontent.com/Footagesus/WindUI/d2c9bac5f96f997418d680d19cb759892542e492/dist/main.lua"
 local TOUCH_ID_CORNER = 91237
@@ -87,6 +87,7 @@ local R = {
 	guiSyncFns = nil, windWindow = nil, windUI = nil, windErr = nil, guiOpen = false,
 	colWhite = nil, colGreen = nil, actChildConn = nil, actRemConn = nil, overlay = nil,
 	fovRing = nil, fovStroke = nil, lineF = nil,
+	myChar = nil, errHudN = 0,
 	statusPara = nil, fpsPara = nil, statusText = nil, fpsText = nil, fpsHud = nil, errHud = nil,
 	drawText = false, drawLine = false,
 	cmpFn = function(a, b) return a.key < b.key end,
@@ -162,6 +163,7 @@ end
 local function ClearTarget()
 	R.target, R.part, R.pos, R.rawPos, R.predVel = nil, nil, nil, nil, nil
 	R.targetKey, R.holdUntil, R.warmP, R.warmTick = math.huge, 0, nil, nil
+	if R.stickyEnt then R.stickyEnt.p, R.stickyEnt.char, R.stickyEnt.part = nil, nil, nil end
 end
 
 local PLAYER_CACHES = {
@@ -171,6 +173,8 @@ local PLAYER_CACHES = {
 local function ClearPlayerCaches(p)
 	for _, name in ipairs(PLAYER_CACHES) do R[name][p] = nil end
 	if R.jitter then R.jitter[p] = nil end
+	local eo = R.espObjs[p]
+	if eo then eo.geo, eo.geoChar, eo.hpFrac, eo.alphaCur, eo.arrowAng = nil, nil, nil, nil, nil end
 end
 
 local function Cam()
@@ -574,7 +578,7 @@ local function Predict(p, part, char, commit)
 	local cls = WeaponClass()
 	local flyT = 0
 	if cls == "Knife" then
-		local lc = CharOf(LocalPlayer)
+		local lc = R.myChar or CharOf(LocalPlayer)
 		local lroot = lc and RootOf(lc)
 		local origin = lroot and lroot.Position or pos
 		local spd = S.knifeSpeed
@@ -645,7 +649,7 @@ VisParams.IgnoreWater = true
 local VisFilter = { char = nil, cam = nil }
 
 local function SyncVisFilter()
-	local lc = CharOf(LocalPlayer)
+	local lc = R.myChar or CharOf(LocalPlayer)
 	local c = Cam()
 	if lc == VisFilter.char and c == VisFilter.cam then return end
 	VisFilter.char, VisFilter.cam = lc, c
@@ -1056,8 +1060,7 @@ end
 local function OriginNear(origin)
 	local c = Cam()
 	if c and (origin - c.CFrame.Position).Magnitude <= 30 then return true end
-	local lc = CharOf(LocalPlayer)
-	local root = lc and RootOf(lc)
+	local root = R.myChar and RootOf(R.myChar)
 	return root ~= nil and (origin - root.Position).Magnitude <= 30
 end
 
@@ -1133,6 +1136,79 @@ local function CallerIsGame()
 	return true
 end
 
+local function MouseIndexHook(self, key, oldIndex)
+	if self ~= Mouse or R.dead or not S.silent or not S.silentMouse then return oldIndex(self, key) end
+	if key ~= "Hit" and key ~= "Target" and key ~= "UnitRay" then return oldIndex(self, key) end
+	if not CallerIsGame() or not SilentReady() then return oldIndex(self, key) end
+
+	if key == "Target" then return R.part end
+	local bp = BendPos() or R.pos
+	if not bp then return oldIndex(self, key) end
+	if key == "Hit" then
+		local orig = oldIndex(self, key)
+		if typeof(orig) == "CFrame" then return CFrame.new(bp) * (orig - orig.Position) end
+		return CFrame.new(bp)
+	end
+	local orig = oldIndex(self, key)
+	if typeof(orig) == "Ray" then
+		local dir = bp - orig.Origin
+		if dir.Magnitude > 0.01 then return Ray.new(orig.Origin, dir.Unit) end
+	end
+	local c = Cam()
+	if c then
+		local dir = bp - c.CFrame.Position
+		if dir.Magnitude > 0.01 then return Ray.new(c.CFrame.Position, dir.Unit) end
+	end
+	return orig
+end
+
+local function NamecallHook(self, oldName, ...)
+	if R.dead or R.selfRay or not S.silent then return oldName(self, ...) end
+	local isWs = (self == Workspace)
+	local isCam = (not isWs) and (self == (R.camObj or Workspace.CurrentCamera))
+	if not isWs and not isCam then return oldName(self, ...) end
+	if (isWs and not S.silentRay) or (isCam and not S.silentCamRay) then return oldName(self, ...) end
+
+	local method = nil
+	if R.hasGnc then
+		local okM, m = pcall(getnamecallmethod)
+		if okM then method = m end
+	end
+	if not method then return oldName(self, ...) end
+
+	local isWsRay = isWs and (method == "Raycast" or method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist")
+	local isCamRay = isCam and (method == "ScreenPointToRay" or method == "ViewportPointToRay" or method == "ScreenPointToRayWithoutInset" or method == "ViewportPointToRayWithoutInset")
+	if (not isWsRay and not isCamRay) or not CallerIsGame() or not SilentReady() then
+		return oldName(self, ...)
+	end
+
+	local bp = BendPos() or R.pos
+	if not bp then return oldName(self, ...) end
+	if isCamRay then
+		local ray = oldName(self, ...)
+		if typeof(ray) == "Ray" then
+			local dir = bp - ray.Origin
+			if dir.Magnitude > 0.01 then return Ray.new(ray.Origin, dir.Unit * ray.Direction.Magnitude) end
+		end
+		return ray
+	end
+
+	local args = { ... }
+	local nargs = select("#", ...)
+	if method == "Raycast" and typeof(args[1]) == "Vector3" and typeof(args[2]) == "Vector3" and OriginNear(args[1]) then
+		local dir = bp - args[1]
+		if dir.Magnitude > 0 then args[2] = dir.Unit * args[2].Magnitude end
+		return oldName(self, table.unpack(args, 1, nargs))
+	elseif method ~= "Raycast" and typeof(args[1]) == "Ray" and OriginNear(args[1].Origin) then
+		local r = args[1]
+		local dir = bp - r.Origin
+		if dir.Magnitude > 0 then dir = dir.Unit * r.Direction.Magnitude end
+		args[1] = Ray.new(r.Origin, dir)
+		return oldName(self, table.unpack(args, 1, nargs))
+	end
+	return oldName(self, ...)
+end
+
 local function InstallHooks()
 	local needMouse, needRay = S.silentMouse, (S.silentRay or S.silentCamRay)
 	if (not needMouse or R.hookMouse) and (not needRay or R.hookRay) then return end
@@ -1146,29 +1222,9 @@ local function InstallHooks()
 			local oldIndex
 			oldIndex = hookmetamethod(game, "__index", Wrap(function(self, key)
 				if typeof(oldIndex) ~= "function" then return nil end
-				if self ~= Mouse or R.dead or not S.silent or not S.silentMouse then return oldIndex(self, key) end
-				if key ~= "Hit" and key ~= "Target" and key ~= "UnitRay" then return oldIndex(self, key) end
-				if not CallerIsGame() or not SilentReady() then return oldIndex(self, key) end
-
-				if key == "Target" then return R.part end
-				local bp = BendPos() or R.pos
-				if not bp then return oldIndex(self, key) end
-				if key == "Hit" then
-					local orig = oldIndex(self, key)
-					if typeof(orig) == "CFrame" then return CFrame.new(bp) * (orig - orig.Position) end
-					return CFrame.new(bp)
-				end
-				local orig = oldIndex(self, key)
-				if typeof(orig) == "Ray" then
-					local dir = bp - orig.Origin
-					if dir.Magnitude > 0.01 then return Ray.new(orig.Origin, dir.Unit) end
-				end
-				local c = Cam()
-				if c then
-					local dir = bp - c.CFrame.Position
-					if dir.Magnitude > 0.01 then return Ray.new(c.CFrame.Position, dir.Unit) end
-				end
-				return orig
+				local okH, resH = pcall(MouseIndexHook, self, key, oldIndex)
+				if okH then return resH end
+				return oldIndex(self, key)
 			end))
 			if typeof(oldIndex) ~= "function" then error("hookmetamethod returned no old function") end
 			R.hookMouse = true
@@ -1181,49 +1237,8 @@ local function InstallHooks()
 			local oldName
 			oldName = hookmetamethod(game, "__namecall", Wrap(function(self, ...)
 				if typeof(oldName) ~= "function" then return nil end
-				if R.dead or R.selfRay or not S.silent then return oldName(self, ...) end
-				local isWs = (self == Workspace)
-				local isCam = (not isWs) and (self == (R.camObj or Workspace.CurrentCamera))
-				if not isWs and not isCam then return oldName(self, ...) end
-				if (isWs and not S.silentRay) or (isCam and not S.silentCamRay) then return oldName(self, ...) end
-
-				local method = nil
-				if R.hasGnc then
-					local okM, m = pcall(getnamecallmethod)
-					if okM then method = m end
-				end
-				if not method then return oldName(self, ...) end
-
-				local isWsRay = isWs and (method == "Raycast" or method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist")
-				local isCamRay = isCam and (method == "ScreenPointToRay" or method == "ViewportPointToRay" or method == "ScreenPointToRayWithoutInset" or method == "ViewportPointToRayWithoutInset")
-				if (not isWsRay and not isCamRay) or not CallerIsGame() or not SilentReady() then
-					return oldName(self, ...)
-				end
-
-				local bp = BendPos() or R.pos
-				if not bp then return oldName(self, ...) end
-				if isCamRay then
-					local ray = oldName(self, ...)
-					if typeof(ray) == "Ray" then
-						local dir = bp - ray.Origin
-						if dir.Magnitude > 0.01 then return Ray.new(ray.Origin, dir.Unit * ray.Direction.Magnitude) end
-					end
-					return ray
-				end
-
-				local args = { ... }
-				local nargs = select("#", ...)
-				if method == "Raycast" and typeof(args[1]) == "Vector3" and typeof(args[2]) == "Vector3" and OriginNear(args[1]) then
-					local dir = bp - args[1]
-					if dir.Magnitude > 0 then args[2] = dir.Unit * args[2].Magnitude end
-					return oldName(self, table.unpack(args, 1, nargs))
-				elseif method ~= "Raycast" and typeof(args[1]) == "Ray" and OriginNear(args[1].Origin) then
-					local r = args[1]
-					local dir = bp - r.Origin
-					if dir.Magnitude > 0 then dir = dir.Unit * r.Direction.Magnitude end
-					args[1] = Ray.new(r.Origin, dir)
-					return oldName(self, table.unpack(args, 1, nargs))
-				end
+				local res = table.pack(pcall(NamecallHook, self, oldName, ...))
+				if res[1] then return table.unpack(res, 2, res.n) end
 				return oldName(self, ...)
 			end))
 			if typeof(oldName) ~= "function" then error("hookmetamethod returned no old function") end
@@ -1397,7 +1412,7 @@ local function BuildESP(p)
 			draws = draws, hidden = true, nameKey = false,
 			boneChar = nil, boneAt = nil, boneParts = nil, boneList = nil,
 			bonePartial = false, headPart = nil, projP = nil, projOn = nil,
-			hpFrac = nil, hpCol = nil, hpColF = nil, geo = nil,
+			hpFrac = nil, hpCol = nil, hpColF = nil, geo = nil, geoChar = nil, alphaCur = nil, arrowAng = nil,
 			infoD = nil, infoH = nil, infoSH = nil, infoW = nil, skCache = nil,
 		}
 	end)
@@ -1437,6 +1452,14 @@ local function DrawArrow(o, cam, root, p, isTgt)
 	local len = math.sqrt(dx * dx + dy * dy)
 	if len < 1 then dx, dy, len = 0, -1, 1 end
 	dx, dy = dx / len, dy / len
+	local ang = math.atan2(dy, dx)
+	if o.arrowAng == nil then
+		o.arrowAng = ang
+	else
+		local da = (ang - o.arrowAng + math.pi) % (math.pi * 2) - math.pi
+		o.arrowAng = o.arrowAng + da * 0.4
+	end
+	dx, dy = math.cos(o.arrowAng), math.sin(o.arrowAng)
 	local rr = math.min(vp.X, vp.Y) * 0.40
 	local ax, ay = ccx + dx * rr, ccy + dy * rr
 	local distA = (root.Position - cam.CFrame.Position).Magnitude
@@ -1733,11 +1756,13 @@ local function RenderEspPlayer(p, c, refPos, now)
 	end
 	-- 箱の形を滑らかにする（姿勢変化でのガタつき防止）。大きく跳んだら即追従
 	local geo = o.geo
-	if not geo or math.abs(cx - geo.cx) > 140 or math.abs(tsp.Y - geo.top) > 140 then
-		geo = { cx = cx, top = tsp.Y, bot = bsp.Y, w = w }
-		o.geo = geo
+	if not geo or o.geoChar ~= char or math.abs(cx - geo.cx) > 140 or math.abs(tsp.Y - geo.top) > 140 then
+		geo = { cx = cx, top = tsp.Y, bot = bsp.Y, w = w, at = now }
+		o.geo, o.geoChar = geo, char
 	else
-		local k = 0.55
+		local gdt = math.clamp(now - (geo.at or now), 0.001, 0.1)
+		geo.at = now
+		local k = 1 - math.exp(-gdt * 22)
 		geo.cx = geo.cx + (cx - geo.cx) * k
 		geo.top = geo.top + (tsp.Y - geo.top) * k
 		geo.bot = geo.bot + (bsp.Y - geo.bot) * k
@@ -1755,7 +1780,12 @@ local function RenderEspPlayer(p, c, refPos, now)
 	if S.espDistFade then
 		alpha = alpha * math.clamp(1.15 - (distW / math.max(S.espMaxDist, 1)) * 0.55, 0.45, 1)
 	end
-	alpha = math.floor(alpha * 50 + 0.5) / 50
+	if o.alphaCur == nil then
+		o.alphaCur = alpha
+	else
+		o.alphaCur = o.alphaCur + (alpha - o.alphaCur) * 0.35
+	end
+	alpha = math.floor(o.alphaCur * 50 + 0.5) / 50
 	if S.espVisCol and visKnown and not visOk then col = DesatCol(col) end
 
 	UpdateBoneCache(o, char, now)
@@ -1793,12 +1823,14 @@ local function RefreshESP()
 		for _, o in pairs(R.espObjs) do HideESP(o) end
 		return
 	end
-	local lc = CharOf(LocalPlayer)
-	local lroot = lc and RootOf(lc)
+	local lroot = R.myChar and RootOf(R.myChar)
 	local refPos = lroot and lroot.Position or c.CFrame.Position
 	local now = os.clock()
-	for _, p in ipairs(PlayerList()) do
-		if p ~= LocalPlayer then
+	-- 重い時はプレイヤーをずらして処理し、負荷を平らにして滑らかさを保つ
+	local stride = R.loadTier == 2 and 4 or (R.loadTier == 1 and 2 or 1)
+	local phase = R.espFrame % stride
+	for i, p in ipairs(PlayerList()) do
+		if p ~= LocalPlayer and (stride == 1 or (i % stride) == phase) then
 			local okP, errP = pcall(RenderEspPlayer, p, c, refPos, now)
 			if not okP then
 				LogErr("espPlayer", errP)
@@ -2080,6 +2112,11 @@ local function Notify(text)
 	elseif R.errHud then
 		R.errHud.Text = "MVS2: " .. text
 		R.errHud.Visible = true
+		R.errHudN = R.errHudN + 1
+		local n = R.errHudN
+		task.delay(4, function()
+			if R.errHud and R.errHudN == n then R.errHud.Visible = false end
+		end)
 	end
 end
 
@@ -2264,6 +2301,7 @@ local function BuildGuiInner()
 	end
 	local function Tog(sec, title, desc, key, cb)
 		local el = sec:Toggle({ Title = title, Desc = desc, Value = S[key], Callback = function(v)
+			if typeof(v) ~= "boolean" then return end
 			S[key] = v
 			RunCb(cb, v)
 		end })
@@ -2443,7 +2481,8 @@ local function UpdateStatus()
 		R.statusText = stx
 		if R.statusPara then pcall(function() R.statusPara:SetDesc(stx) end) end
 	end
-	local ftx = string.format("現在 %d FPS", math.floor(R.fpsNow + 0.5))
+	local fpsInt = math.floor(R.fpsNow + 0.5)
+	local ftx = string.format("現在 %d FPS", fpsInt)
 	pcall(function()
 		if typeof(getfpscap) == "function" then
 			local cap = getfpscap()
@@ -2546,7 +2585,7 @@ local function TriggerStep()
 	end
 
 	local cls = WeaponClass()
-	local char = CharOf(LocalPlayer)
+	local char = R.myChar or CharOf(LocalPlayer)
 	local tool = char and char:FindFirstChildOfClass("Tool")
 	if not tool then return end
 	local lroot = RootOf(char)
@@ -2625,6 +2664,7 @@ end
 
 local DiedConn = nil
 local function BindLocalCharacter(char)
+	R.myChar = char
 	ClearTarget()
 	VisFilter.char = nil
 	Disc(DiedConn) DiedConn = nil
@@ -2749,10 +2789,9 @@ Conn(RunService.RenderStepped:Connect(function(dt)
 		if not okSpin then LogErr("spin", errSpin) end
 
 		R.espFrame = R.espFrame + 1
-		local espEvery = R.loadTier == 2 and 8 or (R.loadTier == 1 and 3 or 2)
 		local espToggledOff = AimState.lastEspOn and not S.esp
 		AimState.lastEspOn = S.esp
-		if espToggledOff or (R.espFrame % espEvery == 0) then
+		if espToggledOff or S.esp then
 			local okEsp, errEsp = pcall(RefreshESP)
 			if not okEsp then
 				LogErr("esp", errEsp)
@@ -2891,6 +2930,13 @@ pcall(function()
 		VisFilter.cam = nil
 	end))
 end)
+pcall(function()
+	Conn(LocalPlayer.CharacterRemoving:Connect(function()
+		R.myChar = nil
+		R.charDead = true
+		ClearTarget()
+	end))
+end)
 Conn(LocalPlayer.CharacterAdded:Connect(function(char)
 	FpsState.charAt = 0
 	task.spawn(function()
@@ -2910,20 +2956,24 @@ local function Unload()
 	pcall(FpsApply)
 	pcall(FpsCapApply)
 
-	local espKeys = {}
-	for p in pairs(R.espObjs) do espKeys[#espKeys + 1] = p end
-	for _, p in ipairs(espKeys) do ClearESP(p) end
-
-	ClearPulsedTools()
-	for _, t in pairs(R.charConns) do DiscAll(t) end
+	pcall(function()
+		local espKeys = {}
+		for p in pairs(R.espObjs) do espKeys[#espKeys + 1] = p end
+		for _, p in ipairs(espKeys) do ClearESP(p) end
+	end)
+	pcall(ClearPulsedTools)
+	pcall(function()
+		for _, t in pairs(R.charConns) do DiscAll(t) end
+	end)
 	R.charConns = {}
 	Disc(DiedConn) DiedConn = nil
 	Disc(R.actChildConn) R.actChildConn = nil
 	Disc(R.actRemConn) R.actRemConn = nil
-	DiscAll(R.conns)
+	pcall(function() DiscAll(R.conns) end)
 	R.conns = {}
 	Disc(FpsState.conn) FpsState.conn = nil
 	Disc(FpsState.litConn) FpsState.litConn = nil
+	R.myChar = nil
 
 	ClearTarget()
 	R.camObj = nil
