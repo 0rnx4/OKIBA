@@ -1,4 +1,4 @@
--- mvs2_probe v5 : Murderers vs Sheriffs 2 内部構造ダンプ
+-- mvs2_probe v6 : Murderers vs Sheriffs 2 内部構造ダンプ
 -- 読むだけ。ゲーム側の値は一切書き換えない(リモート監視も素通し)。
 -- 使い方: 実行するだけ。自動で全部調べて保存し、監視も始まる。撃つ/投げる等を試したら最新ファイルを送る
 
@@ -7,6 +7,7 @@ local S = {
 	hookInstalled = false, started = os.clock(), alive = true, closed = false,
 	autoRunning = false, spyCount = 0, spyCapped = false, pathCache = {},
 	classProps = {}, yieldAt = 0, lineCapped = false, pathCacheN = 0,
+	savedCount = 0, saveQueued = false,
 	fileName = "mvs2_dump_" .. os.date("%Y%m%d_%H%M%S") .. "_" .. tostring(math.floor(os.clock() * 1000) % 100000) .. ".txt",
 }
 local F = {}
@@ -696,6 +697,15 @@ function F.spyLog(dir, inst, method, ...)
 	end
 	F.add(string.format("[%s %s] %s:%s(%s)%s",
 		os.date("%H:%M:%S"), dir, F.path(inst), method, table.concat(p, ", "), caller))
+	-- 撃った記録は1秒以内にファイルへ(連打でも1回にまとめる)
+	if not S.saveQueued and not S.closed then
+		S.saveQueued = true
+		task.spawn(function()
+			task.wait(1)
+			S.saveQueued = false
+			if not S.closed then F.save(true) end
+		end)
+	end
 end
 function F.setSpy(on)
 	S.spy = on
@@ -772,10 +782,36 @@ end
 -- ---------- 保存/コピー ----------
 function F.save(quiet)
 	if not quiet then F.add("保存: " .. S.fileName .. " " .. os.date("%H:%M:%S")) end
-	local text = table.concat(S.lines, "\n")
+	local n = #S.lines
+	if n == S.savedCount then
+		if not quiet then F.setStatus("保存済み(新しい記録なし): " .. S.fileName) end
+		return true
+	end
+	-- 2回目からは増えた分だけ追記する。全書き直しは初回だけ=最速
+	if S.savedCount > 0 and S.savedCount < n and type(appendfile) == "function" then
+		local exists = true
+		if type(isfile) == "function" then
+			local okI, r = pcall(isfile, S.fileName)
+			exists = okI and r == true
+		end
+		if exists then
+			local chunk = "\n" .. table.concat(S.lines, "\n", S.savedCount + 1, n)
+			local ok = pcall(appendfile, S.fileName, chunk)
+			if ok then
+				S.savedCount = n
+				if not quiet then
+					F.setStatus("保存OK(Delta/workspace): " .. S.fileName .. " (" .. n .. "行)")
+				end
+				return true
+			end
+			-- 追記失敗時は全書き直しへ落ちる
+		end
+	end
+	local text = table.concat(S.lines, "\n", 1, n)
 	if type(writefile) == "function" then
 		local ok, err = pcall(writefile, S.fileName, text)
 		if ok then
+			S.savedCount = n
 			if not quiet then
 				F.setStatus("保存OK(Delta/workspace): " .. S.fileName .. " (" .. #text .. "字)")
 			end
@@ -826,7 +862,7 @@ function F.auto()
 			F.add("######## 全部自動 完了。監視ONのまま撃つ/投げる/リロード/武器切替して、最後に保存を押して ########")
 			F.setStatus("自動完了・保存済み。監視ON→撃つ/投げる/リロード→最新ファイルを送って")
 			while S.alive and not S.closed do
-				task.wait(20)
+				task.wait(5)
 				if not S.alive or S.closed then break end
 				if not S.busy then F.save(true) end
 			end
@@ -925,6 +961,7 @@ close.TextSize = 18
 close.Parent = frame
 local function closeProbe()
 	if S.closed then return end
+	pcall(function() F.save(true) end)
 	S.closed = true
 	S.alive = false
 	pcall(function() F.setSpy(false) end)
@@ -963,7 +1000,7 @@ S.conns[#S.conns + 1] = game:GetService("UserInputService").InputEnded:Connect(f
 end)
 title.Active = true
 
-F.add("mvs2_probe v5 起動 " .. os.date("%Y-%m-%d %H:%M:%S"))
+F.add("mvs2_probe v6 起動 " .. os.date("%Y-%m-%d %H:%M:%S"))
 if game.PlaceId ~= 13429790955 then
 	F.add("注意: PlaceId=" .. game.PlaceId .. " (本家は13429790955。サブプレイスかも)")
 end
