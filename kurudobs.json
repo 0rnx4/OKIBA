@@ -1,0 +1,17 @@
+{
+ "versionCode": 1,
+ "versionName": "1.0",
+ "apkB64Url": "https://raw.githubusercontent.com/0rnx4/OKIBA/main/kurudobs.apk.b64",
+ "sha256": "6ae7628255aec9232c91353a20da322e644cb379abbea2a8c89a3fd6d2e91ec3",
+ "configVersion": 1,
+ "config": {
+  "reactionSec": 0.5,
+  "holdMs": 340,
+  "cooldownMs": 350,
+  "sensitivity": 85,
+  "playerX": 0.5,
+  "playerY": 0.526,
+  "stickX": 0.094,
+  "stickY": 0.833
+ }
+}
