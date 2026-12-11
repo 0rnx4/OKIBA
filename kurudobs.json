@@ -1,9 +1,9 @@
 {
- "versionCode": 6,
- "versionName": "1.5",
+ "versionCode": 7,
+ "versionName": "1.6",
  "apkB64Url": "https://raw.githubusercontent.com/0rnx4/OKIBA/main/kurudobs.apk.b64",
- "sha256": "67356f47eae7827bf43d26860d7487273663527c8f1685d17c4ce81da2ca9cf8",
- "configVersion": 3,
+ "sha256": "bdfa84c8b4bd9c6f59688fbd9751465d9d3ea817b5581b67722242106b4fdd31",
+ "configVersion": 4,
  "config": {
   "mode": 0,
   "reactionSpeed": 85,
